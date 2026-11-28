@@ -115,6 +115,17 @@ st.markdown(
         font-weight: 600;
         background: rgba(31, 111, 235, 0.08);
     }
+    .cited-pill {
+        display: inline-block;
+        background: rgba(35, 134, 54, 0.22);
+        color: #3fb950;
+        border: 1px solid rgba(63, 185, 80, 0.4);
+        padding: 0 6px;
+        border-radius: 10px;
+        font-size: 0.78em;
+        margin-left: 6px;
+        font-weight: 600;
+    }
 
     /* ---- Auth container ---- */
     .auth-wrapper {
@@ -202,13 +213,43 @@ def _format_source_excerpt(text: str) -> str:
     t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", t)
     t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
 
-    # Limit total raw characters processed cleanly before rendering HTML
-    if len(t) > 650:
-        cut = t[:650].rsplit(" ", 1)[0]
+    # Strip SEC EDGAR page numbers, Table of Contents headers, and divider lines
+    t = re.sub(r"(?im)^\s*\d{1,3}\s*\r?\n\s*Table\s+of\s*\r?\n?\s*Contents\s*$", "", t)
+    t = re.sub(r"(?im)^\s*Table\s+of\s*\r?\n?\s*Contents\s*$", "", t)
+    t = re.sub(r"(?m)^\s*[_=\-]{4,}\s*$", "", t)
+
+    # Limit total raw characters processed cleanly at a word boundary
+    if len(t) > 700:
+        cut = t[:700].rsplit(" ", 1)[0]
         t = cut.rstrip(",;:") + "…"
 
     html_parts: List[str] = []
     table_rows: List[List[str]] = []
+    prose_buffer: List[str] = []
+
+    def _flush_prose() -> None:
+        if not prose_buffer:
+            return
+        merged: List[str] = []
+        for l in prose_buffer:
+            if re.fullmatch(r"\(\d+\)", l):
+                merged.append(l)
+                continue
+            if merged and re.fullmatch(r"\(\d+\)", merged[-1]):
+                merged[-1] = f"{merged[-1]} {l}"
+                continue
+            if (
+                merged
+                and not merged[-1].endswith((".", "?", "!", ":", ";", "…"))
+                and not merged[-1].isupper()
+                and not l.isupper()
+            ):
+                merged[-1] = f"{merged[-1]} {l}"
+            else:
+                merged.append(l)
+        for m in merged:
+            html_parts.append(_escape_html(m))
+        prose_buffer.clear()
 
     def _flush_table() -> None:
         if not table_rows:
@@ -224,9 +265,10 @@ def _format_source_excerpt(text: str) -> str:
 
     for raw_line in t.splitlines():
         line = raw_line.strip()
-        if not line or set(line).issubset({"|", "-", " ", ":"}):
+        if not line or set(line).issubset({"|", "-", " ", ":", "_"}):
             continue
         if line.startswith("|"):
+            _flush_prose()
             cells = [
                 c.strip()
                 for c in line.split("|")
@@ -236,25 +278,28 @@ def _format_source_excerpt(text: str) -> str:
                 table_rows.append(cells)
         else:
             _flush_table()
-            html_parts.append(_escape_html(line))
+            prose_buffer.append(line)
 
+    _flush_prose()
     _flush_table()
     return "<br>".join(html_parts)
 
 
-def _render_sources(sources: List[Dict[str, Any]]) -> None:
+def _render_sources(sources: List[Dict[str, Any]], answer_text: str = "") -> None:
     """Render a clean collapsible sources section (no scores / chunk IDs)."""
     if not sources:
         return
+    cited_nums = {int(n) for n in re.findall(r"\[SOURCE\s+(\d+)\]", answer_text or "")}
     with st.expander(f"📄 Sources ({len(sources)} passages)"):
         for idx, ch in enumerate(sources, 1):
             ticker = ch.get("ticker", "")
             fy = ch.get("fiscal_year", "")
             section = str(ch.get("section", "")).replace("_", " ").title()
             text = _format_source_excerpt(ch.get("text", "") or ch.get("excerpt", ""))
+            cited_tag = '<span class="cited-pill">✓ Cited</span>' if idx in cited_nums else ""
             st.markdown(
                 f'<div class="source-card">'
-                f'<div class="src-heading">[SOURCE {idx}]  {ticker} · FY{fy} · {section}</div>'
+                f'<div class="src-heading">[SOURCE {idx}]  {ticker} · FY{fy} · {section}{cited_tag}</div>'
                 f'<div class="src-text">{text}</div>'
                 f"</div>",
                 unsafe_allow_html=True,
@@ -412,7 +457,7 @@ def _render_chat(store: AuthChatStore, user: Dict[str, Any], session_id: int) ->
                     st.warning(msg["content"])
                 else:
                     st.markdown(_badge_html(msg["content"]), unsafe_allow_html=True)
-                    _render_sources(msg.get("sources", []))
+                    _render_sources(msg.get("sources", []), msg["content"])
             else:
                 st.markdown(msg["content"])
 
@@ -503,7 +548,7 @@ def _handle_input(
                 store.add_message(session_id, "assistant", answer, metadata=meta)
             else:
                 st.markdown(_badge_html(answer), unsafe_allow_html=True)
-                _render_sources(chunks)
+                _render_sources(chunks, answer)
                 store.add_message(
                     session_id, "assistant", answer, sources=chunks, metadata=meta
                 )
