@@ -98,8 +98,20 @@ class FinSightGenerator:
         self.ollama_model: Optional[str] = None
         self.backend = "domain_synthesis"
 
-        # 1. Attempt to load in-process llama-cpp-python if GGUF file exists
-        if self.model_path.exists():
+        # 1. Prefer local Ollama runtime hosting FinSight GGUF model (GPU accelerated)
+        detected = self._detect_ollama_model()
+        if detected:
+            self.ollama_model = detected
+            self.backend = "ollama"
+            logger.info(
+                f"[OK] Connected to local Ollama model '{self.ollama_model}' at {self.ollama_url}."
+            )
+            return
+
+        # 2. Otherwise attempt in-process llama-cpp-python if installed and GGUF file exists
+        import importlib.util
+
+        if self.model_path.exists() and importlib.util.find_spec("llama_cpp") is not None:
             try:
                 import importlib
 
@@ -115,22 +127,11 @@ class FinSightGenerator:
                 )
                 self.backend = "llama_cpp"
                 logger.info("[OK] GGUF Llama 3.2 model loaded successfully.")
+                return
             except Exception as exc:
-                logger.warning(
-                    f"llama-cpp-python load failed ({exc}). Checking local Ollama runtime..."
-                )
+                logger.info(f"In-process GGUF skipped ({exc}). Using domain synthesis engine.")
 
-        # 2. Attempt to connect to local Ollama server hosting FinSight GGUF model
-        if self.llm is None:
-            detected = self._detect_ollama_model()
-            if detected:
-                self.ollama_model = detected
-                self.backend = "ollama"
-                logger.info(
-                    f"[OK] Connected to local Ollama model '{self.ollama_model}' at {self.ollama_url}."
-                )
-            else:
-                logger.info("Local Ollama not reachable. Using domain synthesis engine.")
+        logger.info("Using built-in domain synthesis engine.")
 
     def _detect_ollama_model(self) -> Optional[str]:
         """Checks local Ollama HTTP API for FinSight fine-tuned model or Llama 3.2."""
