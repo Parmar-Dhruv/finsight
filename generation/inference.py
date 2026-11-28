@@ -23,10 +23,12 @@ Features:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -39,6 +41,7 @@ from generation.prompt_templates import (
     build_prompt,
     format_context_block,
     has_citation,
+    render_chat,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,10 +56,31 @@ DEFAULT_GGUF_PATH = (
 )
 
 
+DEFAULT_OLLAMA_URL = os.getenv("FINSIGHT_OLLAMA_URL", "http://127.0.0.1:11434")
+PREFERRED_OLLAMA_MODELS = ("finsight-llama3", "llama3.2:3b", "gemma3:4b")
+
+_SUPPORTED_COMPANY_PAT = re.compile(
+    r"\b(apple|aapl|microsoft|msft|amazon|amzn|alphabet|google|googl|meta|facebook|nvidia|nvda)\b",
+    re.IGNORECASE,
+)
+_UNSUPPORTED_COMPANY_PAT = re.compile(
+    r"\b(tesla|tsla|netflix|nflx|walmart|wmt|amd|intel|intc|oracle|salesforce|ibm|adobe|uber|airbnb|spotify|disney|boeing|ford|toyota|samsung)\b",
+    re.IGNORECASE,
+)
+_FINANCE_TOPIC_PAT = re.compile(
+    r"\b(10-?k|10-?q|sec|filing|filings|finance|financial|revenue|sales|income|profit|margin|ebitda|eps|capex|capital\s+expenditure|working\s+capital|capital\s+structure|asset|liability|equity|debt|cash\s*flow|balance\s*sheet|income\s*statement|dividend|valuation|p/e|ratio|risk|antitrust|segment|operating|fiscal|accounting|audit|gaap|stock|share|market|earnings|investment|investing|portfolio|etf|bond)\b",
+    re.IGNORECASE,
+)
+_GREETING_PAT = re.compile(
+    r"^\s*(hi|hello|hey|good\s*(morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help)\b",
+    re.IGNORECASE,
+)
+
+
 class FinSightGenerator:
     """
     Singleton generation engine for FinSight Q&A.
-    Coordinates between GGUF / LLM inference and domain-grounded citation synthesis.
+    Coordinates between GGUF / local Ollama (finsight-llama3) and domain-grounded citation synthesis.
     """
 
     _instance: Optional["FinSightGenerator"] = None
@@ -66,9 +90,11 @@ class FinSightGenerator:
             os.getenv("FINSIGHT_MODEL_PATH", str(DEFAULT_GGUF_PATH))
         )
         self.llm = None
+        self.ollama_url = DEFAULT_OLLAMA_URL.rstrip("/")
+        self.ollama_model: Optional[str] = None
         self.backend = "domain_synthesis"
 
-        # Attempt to load llama-cpp-python if GGUF file exists
+        # 1. Attempt to load in-process llama-cpp-python if GGUF file exists
         if self.model_path.exists():
             try:
                 import importlib
@@ -87,12 +113,60 @@ class FinSightGenerator:
                 logger.info("[OK] GGUF Llama 3.2 model loaded successfully.")
             except Exception as exc:
                 logger.warning(
-                    f"llama-cpp-python load failed ({exc}). Using domain synthesis engine."
+                    f"llama-cpp-python load failed ({exc}). Checking local Ollama runtime..."
                 )
-        else:
-            logger.info(
-                f"No GGUF file found at {self.model_path}. Using domain synthesis engine."
-            )
+
+        # 2. Attempt to connect to local Ollama server hosting FinSight GGUF model
+        if self.llm is None:
+            detected = self._detect_ollama_model()
+            if detected:
+                self.ollama_model = detected
+                self.backend = "ollama"
+                logger.info(
+                    f"[OK] Connected to local Ollama model '{self.ollama_model}' at {self.ollama_url}."
+                )
+            else:
+                logger.info("Local Ollama not reachable. Using domain synthesis engine.")
+
+    def _detect_ollama_model(self) -> Optional[str]:
+        """Checks local Ollama HTTP API for FinSight fine-tuned model or Llama 3.2."""
+        explicit = os.getenv("FINSIGHT_OLLAMA_MODEL", "").strip()
+        try:
+            with urllib.request.urlopen(f"{self.ollama_url}/api/tags", timeout=1.2) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            names = [m.get("name", "") for m in data.get("models", [])]
+            if explicit and any(explicit in n for n in names):
+                return explicit
+            for pref in PREFERRED_OLLAMA_MODELS:
+                for n in names:
+                    if n == pref or n.startswith(f"{pref}:"):
+                        return n
+            return names[0] if names else None
+        except Exception:
+            return None
+
+    def _call_ollama(
+        self, prompt: str, max_tokens: int = 450, temperature: float = 0.1
+    ) -> str:
+        """Calls local Ollama /api/generate with raw Llama 3.2 Instruct chat tokens."""
+        payload = {
+            "model": self.ollama_model,
+            "prompt": prompt,
+            "raw": True,
+            "stream": False,
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "stop": ["<|eot_id|>", "<|end_of_text|>"],
+            },
+        }
+        req = urllib.request.Request(
+            f"{self.ollama_url}/api/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8")).get("response", "").strip()
 
     @classmethod
     def get_instance(
@@ -101,6 +175,93 @@ class FinSightGenerator:
         if cls._instance is None:
             cls._instance = cls(model_path=model_path)
         return cls._instance
+
+    @staticmethod
+    def classify_query(question: str) -> str:
+        """
+        Routes a user message into one of:
+          - 'greeting'        : Conversational hello / capability inquiry
+          - 'rag'             : Company-specific or fiscal-year 10-K RAG query
+          - 'general_finance' : General finance / accounting / SEC filing explanation
+          - 'refuse'          : Unsupported company or non-financial out-of-scope query
+        """
+        q_s = (question or "").strip()
+        if not q_s:
+            return "refuse"
+        if _GREETING_PAT.search(q_s) and len(q_s.split()) <= 10:
+            return "greeting"
+        if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
+            return "refuse"
+        if _SUPPORTED_COMPANY_PAT.search(q_s):
+            return "rag"
+        if _FINANCE_TOPIC_PAT.search(q_s):
+            if re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE):
+                return "rag"
+            return "general_finance"
+        return "refuse"
+
+    def generate_general_finance(
+        self, question: str, max_tokens: int = 400, temperature: float = 0.2
+    ) -> Dict[str, Any]:
+        """Answers general finance / SEC concept questions using local FinSight LLM."""
+        t_start = time.perf_counter()
+        q_clean = (question or "").strip()
+
+        if _GREETING_PAT.search(q_clean) and len(q_clean.split()) <= 10:
+            answer = (
+                "Hello! I'm **FinSight AI**, your financial research assistant.\n\n"
+                "You can ask me:\n"
+                "- **Company SEC 10-K Analysis** (FY2023–FY2024 for **Apple, Microsoft, Amazon, Alphabet, Meta, and NVIDIA**) with verified filing citations.\n"
+                "- **General Finance & Accounting Concepts** (e.g., *SEC 10-K reports, EBITDA, gross vs. operating margin, capital expenditures*)."
+            )
+            return {
+                "answer": answer,
+                "sources": [],
+                "citations": [],
+                "has_citation": False,
+                "is_refusal": False,
+                "is_general": True,
+                "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+                "backend": self.backend,
+            }
+
+        sys_msg = (
+            "You are FinSight AI, a knowledgeable financial and accounting research assistant. "
+            "Explain general finance, accounting, and SEC filing concepts clearly, accurately, and concisely "
+            "(under 200 words) using clean markdown formatting. Do not fabricate specific company metrics."
+        )
+        messages = [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": q_clean},
+        ]
+        prompt = render_chat(messages, add_generation_prompt=True)
+
+        answer = ""
+        if self.backend == "llama_cpp" and self.llm is not None:
+            out = self.llm(
+                prompt, max_tokens=max_tokens, temperature=temperature, stop=["<|eot_id|>"]
+            )
+            answer = out["choices"][0]["text"].strip()
+        elif self.backend == "ollama" and self.ollama_model:
+            try:
+                answer = self._call_ollama(prompt, max_tokens=max_tokens, temperature=temperature)
+            except Exception as exc:
+                logger.warning(f"Ollama general inference failed ({exc}).")
+
+        if not answer:
+            answer = REFUSAL_MESSAGE
+
+        is_refusal = answer.strip() == REFUSAL_MESSAGE or REFUSAL_MESSAGE in answer
+        return {
+            "answer": answer,
+            "sources": [],
+            "citations": [],
+            "has_citation": False,
+            "is_refusal": is_refusal,
+            "is_general": not is_refusal,
+            "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+            "backend": self.backend,
+        }
 
     # ─── Inference with RAG Context ──────────────────────────────────────────
 
@@ -129,7 +290,7 @@ class FinSightGenerator:
               - has_citation: bool.
               - is_refusal: bool.
               - latency_ms: float.
-              - backend: str ("llama_cpp" or "domain_synthesis").
+              - backend: str ("llama_cpp", "ollama", or "domain_synthesis").
         """
         t_start = time.perf_counter()
 
@@ -146,6 +307,19 @@ class FinSightGenerator:
 
         clean_query = question.strip()
         chunks = list(context_chunks)
+
+        # Reject explicitly unsupported companies immediately
+        if _UNSUPPORTED_COMPANY_PAT.search(clean_query) and not _SUPPORTED_COMPANY_PAT.search(clean_query):
+            elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+            return {
+                "answer": REFUSAL_MESSAGE,
+                "sources": [],
+                "citations": [],
+                "has_citation": False,
+                "is_refusal": True,
+                "latency_ms": round(elapsed_ms, 2),
+                "backend": self.backend,
+            }
 
         # If no context was retrieved, return the canonical refusal immediately
         if not chunks:
@@ -170,7 +344,7 @@ class FinSightGenerator:
         context_block = format_context_block(safe_chunks, max_tokens=1800)
         prompt = build_prompt(clean_query, context_block)
 
-        # 1. GGUF Inference
+        # 1. In-process GGUF Inference
         if self.backend == "llama_cpp" and self.llm is not None:
             output = self.llm(
                 prompt,
@@ -180,8 +354,18 @@ class FinSightGenerator:
             )
             raw_answer = output["choices"][0]["text"].strip()
             answer = self._postprocess_llm_answer(raw_answer, chunks)
+        # 2. Local Ollama GGUF Inference (finsight-llama3)
+        elif self.backend == "ollama" and self.ollama_model:
+            try:
+                raw_answer = self._call_ollama(
+                    prompt, max_tokens=max_tokens, temperature=temperature
+                )
+                answer = self._postprocess_llm_answer(raw_answer, chunks)
+            except Exception as exc:
+                logger.warning(f"Ollama inference failed ({exc}). Falling back to domain synthesis.")
+                answer = self._synthesize_grounded_answer(clean_query, chunks)
         else:
-            # 2. Domain-Grounded Synthesis Engine
+            # 3. Domain-Grounded Synthesis Engine Fallback
             answer = self._synthesize_grounded_answer(clean_query, chunks)
 
         elapsed_ms = (time.perf_counter() - t_start) * 1000.0
@@ -238,8 +422,6 @@ class FinSightGenerator:
                 },
                 {"role": "user", "content": question},
             ]
-            from generation.prompt_templates import render_chat
-
             prompt = render_chat(messages, add_generation_prompt=True)
             output = self.llm(
                 prompt,
@@ -272,9 +454,16 @@ class FinSightGenerator:
     def _postprocess_llm_answer(
         self, raw_answer: str, chunks: List[Dict[str, Any]]
     ) -> str:
-        """Ensures the generated answer satisfies citation requirements."""
+        """Ensures the generated answer satisfies citation and refusal requirements."""
         ans = raw_answer.strip()
         if not ans:
+            return REFUSAL_MESSAGE
+        if (
+            REFUSAL_MESSAGE in ans
+            or "could not find sufficient information" in ans.lower()
+            or "not mentioned in the retrieved" in ans.lower()
+            or "cannot answer this question based on the provided" in ans.lower()
+        ):
             return REFUSAL_MESSAGE
         if has_citation(ans):
             return ans

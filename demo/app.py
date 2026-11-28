@@ -383,7 +383,7 @@ def _handle_input(
 ) -> None:
     """Render chat_input and process any pending or new prompt."""
     pending = st.session_state.pop("pending_prompt", None)
-    typed = st.chat_input("Ask about SEC 10-K filings…")
+    typed = st.chat_input("Ask about SEC 10-K filings or general finance concepts…")
     prompt = pending or typed
     if not prompt or not prompt.strip():
         return
@@ -401,6 +401,33 @@ def _handle_input(
 
     # ── Generate answer ──
     with st.chat_message("assistant"):
+        generator = _get_generator()
+        route = generator.classify_query(prompt)
+
+        if route == "refuse":
+            from generation.prompt_templates import REFUSAL_MESSAGE
+
+            st.warning(REFUSAL_MESSAGE)
+            store.add_message(
+                session_id, "assistant", REFUSAL_MESSAGE, metadata={"is_refusal": True}
+            )
+            st.rerun()
+            return
+
+        if route in ("greeting", "general_finance"):
+            with st.spinner("Thinking…"):
+                result = generator.generate_general_finance(prompt)
+            answer = result["answer"]
+            is_refusal = bool(result.get("is_refusal"))
+            meta = {"is_refusal": is_refusal}
+            if is_refusal:
+                st.warning(answer)
+            else:
+                st.markdown(_badge_html(answer), unsafe_allow_html=True)
+            store.add_message(session_id, "assistant", answer, metadata=meta)
+            st.rerun()
+            return
+
         with st.spinner("Searching filings…"):
             ticker, fiscal_year = _auto_detect(prompt)
 
@@ -420,7 +447,6 @@ def _handle_input(
                 store.add_message(session_id, "assistant", err, metadata={"is_refusal": True})
                 return
 
-            generator = _get_generator()
             result = generator.generate(question=prompt, context_chunks=chunks)
 
             answer = result["answer"]
