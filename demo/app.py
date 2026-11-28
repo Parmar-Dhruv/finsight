@@ -63,6 +63,10 @@ st.markdown(
         display: none !important;
         visibility: hidden !important;
     }
+    /* ---- Hide header bar entirely ---- */
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+    }
 
     /* ---- Global ---- */
     .block-container { max-width: 860px; padding-top: 1.5rem; }
@@ -127,16 +131,138 @@ st.markdown(
         font-weight: 600;
     }
 
-    /* ---- Auth container ---- */
-    .auth-wrapper {
-        max-width: 440px;
-        margin: 4rem auto 2rem auto;
+    /* ---- Auth page — full-bleed dark layout ---- */
+    .auth-page {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 82vh;
+        padding: 2rem 1rem;
     }
-    .auth-wrapper h1 { text-align: center; }
-    .auth-wrapper .tagline {
+    .auth-logo {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 8px;
+    }
+    .auth-logo .logo-icon {
+        width: 48px; height: 48px;
+        background: linear-gradient(135deg, #6366f1 0%, #3b82f6 50%, #06b6d4 100%);
+        border-radius: 14px;
+        display: flex; align-items: center; justify-content: center;
+        font-size: 24px; color: #fff;
+        box-shadow: 0 4px 20px rgba(99,102,241,0.35);
+    }
+    .auth-logo .logo-text {
+        font-size: 2rem;
+        font-weight: 700;
+        letter-spacing: -0.5px;
+        background: linear-gradient(135deg, #e0e7ff 0%, #c7d2fe 50%, #93c5fd 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }
+    .auth-tagline {
+        color: #94a3b8;
+        font-size: 1rem;
+        margin-bottom: 2.2rem;
         text-align: center;
-        color: #888;
-        margin-bottom: 1.5rem;
+    }
+    .auth-card {
+        width: 100%;
+        max-width: 420px;
+        background: rgba(30, 32, 44, 0.85);
+        border: 1px solid rgba(99,102,241,0.15);
+        border-radius: 16px;
+        padding: 2rem 2rem 1.5rem 2rem;
+        box-shadow: 0 8px 40px rgba(0,0,0,0.45), 0 0 80px rgba(99,102,241,0.08);
+        backdrop-filter: blur(16px);
+    }
+    .auth-card-title {
+        font-size: 1.3rem;
+        font-weight: 600;
+        color: #e2e8f0;
+        margin-bottom: 1.4rem;
+        text-align: center;
+    }
+    .auth-card .stTextInput > div > div > input {
+        background: rgba(15, 17, 26, 0.7) !important;
+        border: 1px solid rgba(99,102,241,0.2) !important;
+        border-radius: 10px !important;
+        color: #e2e8f0 !important;
+        padding: 0.7rem 1rem !important;
+        font-size: 0.95rem !important;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .auth-card .stTextInput > div > div > input:focus {
+        border-color: #6366f1 !important;
+        box-shadow: 0 0 0 3px rgba(99,102,241,0.18) !important;
+    }
+    .auth-card .stTextInput > label {
+        color: #94a3b8 !important;
+        font-weight: 500 !important;
+        font-size: 0.88rem !important;
+    }
+    .auth-card .stFormSubmitButton > button {
+        background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%) !important;
+        color: #fff !important;
+        border: none !important;
+        border-radius: 10px !important;
+        padding: 0.7rem 1rem !important;
+        font-weight: 600 !important;
+        font-size: 0.95rem !important;
+        letter-spacing: 0.3px;
+        transition: all 0.25s ease;
+        box-shadow: 0 4px 14px rgba(99,102,241,0.3);
+    }
+    .auth-card .stFormSubmitButton > button:hover {
+        background: linear-gradient(135deg, #818cf8 0%, #6366f1 100%) !important;
+        box-shadow: 0 6px 20px rgba(99,102,241,0.45);
+        transform: translateY(-1px);
+    }
+    .auth-divider {
+        display: flex; align-items: center;
+        gap: 12px; margin: 1.3rem 0;
+        color: #475569; font-size: 0.82rem;
+    }
+    .auth-divider::before, .auth-divider::after {
+        content: ""; flex: 1;
+        height: 1px; background: rgba(99,102,241,0.12);
+    }
+    .auth-toggle-row {
+        text-align: center;
+        margin-top: 1rem;
+        color: #94a3b8;
+        font-size: 0.88rem;
+    }
+    .auth-toggle-row a,
+    .auth-toggle-row span.auth-link {
+        color: #818cf8 !important;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+    }
+    .auth-footer {
+        margin-top: 2rem;
+        text-align: center;
+        color: #475569;
+        font-size: 0.78rem;
+    }
+    .auth-footer a { color: #818cf8; text-decoration: none; }
+    /* Demo quick-login button */
+    .auth-card .demo-btn > button {
+        background: transparent !important;
+        border: 1px solid rgba(99,102,241,0.25) !important;
+        border-radius: 10px !important;
+        color: #94a3b8 !important;
+        padding: 0.6rem 1rem !important;
+        font-size: 0.88rem !important;
+        transition: all 0.2s ease;
+    }
+    .auth-card .demo-btn > button:hover {
+        border-color: #6366f1 !important;
+        color: #c7d2fe !important;
+        background: rgba(99,102,241,0.08) !important;
     }
 
     /* ---- Welcome card starters ---- */
@@ -336,21 +462,38 @@ def _render_sources(sources: List[Dict[str, Any]], answer_text: str = "") -> Non
 # ═══════════════════════════════════════════════════════════════════════
 
 def _render_auth(store: AuthChatStore) -> None:
-    st.markdown('<div class="auth-wrapper">', unsafe_allow_html=True)
+    # Decide which form to show (sign-in vs create-account)
+    if "auth_mode" not in st.session_state:
+        st.session_state.auth_mode = "login"
 
-    st.markdown("# 📊 FinSight AI")
+    st.markdown('<div class="auth-page">', unsafe_allow_html=True)
+
+    # ── Logo + branding ──
     st.markdown(
-        '<p class="tagline">Your AI-powered SEC 10-K financial research assistant</p>',
+        '<div class="auth-logo">'
+        '  <div class="logo-icon">📊</div>'
+        '  <span class="logo-text">FinSight AI</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<p class="auth-tagline">AI-powered SEC 10-K financial research assistant</p>',
         unsafe_allow_html=True,
     )
 
-    tab_login, tab_register = st.tabs(["Sign In", "Create Account"])
+    # ── Card wrapper ──
+    st.markdown('<div class="auth-card">', unsafe_allow_html=True)
 
-    with tab_login:
+    if st.session_state.auth_mode == "login":
+        # ─── SIGN IN ───
+        st.markdown('<div class="auth-card-title">Welcome back</div>', unsafe_allow_html=True)
+
         with st.form("login_form"):
-            email = st.text_input("Email", placeholder="demo@finsight.ai")
+            email = st.text_input("Email address", placeholder="you@example.com")
             pwd = st.text_input("Password", type="password", placeholder="••••••••")
-            submit = st.form_submit_button("Sign In", type="primary", use_container_width=True)
+            submit = st.form_submit_button(
+                "Continue", type="primary", use_container_width=True
+            )
             if submit:
                 user = store.authenticate_user(email, pwd)
                 if user:
@@ -360,28 +503,77 @@ def _render_auth(store: AuthChatStore) -> None:
                 else:
                     st.error("Invalid email or password.")
 
-        if st.button("⚡  Try Demo Account", use_container_width=True):
+        # Divider
+        st.markdown('<div class="auth-divider">or</div>', unsafe_allow_html=True)
+
+        # Demo quick-login
+        st.markdown('<div class="demo-btn">', unsafe_allow_html=True)
+        if st.button("⚡  Try with Demo Account", use_container_width=True):
             user = store.authenticate_user("demo@finsight.ai", "finsight123")
             if user:
                 st.session_state.user = user
                 st.session_state.active_session = None
                 st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
 
-        st.caption("Demo: `demo@finsight.ai` / `finsight123`")
+        # Toggle to register
+        st.markdown(
+            '<div class="auth-toggle-row">'
+            "Don't have an account? ",
+            unsafe_allow_html=True,
+        )
+        if st.button("Create one", key="go_register", type="tertiary"):
+            st.session_state.auth_mode = "register"
+            st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
 
-    with tab_register:
+    else:
+        # ─── CREATE ACCOUNT ───
+        st.markdown(
+            '<div class="auth-card-title">Create your account</div>',
+            unsafe_allow_html=True,
+        )
+
         with st.form("register_form"):
-            name = st.text_input("Full Name", placeholder="Your name")
-            new_email = st.text_input("Email", placeholder="you@example.com")
-            new_pwd = st.text_input("Password (min 6 characters)", type="password")
+            name = st.text_input("Full name", placeholder="Ada Lovelace")
+            new_email = st.text_input("Email address", placeholder="you@example.com")
+            new_pwd = st.text_input("Password", type="password", placeholder="Min 6 characters")
             reg = st.form_submit_button(
                 "Create Account", type="primary", use_container_width=True
             )
             if reg:
                 ok, msg = store.register_user(name, new_email, new_pwd)
-                (st.success if ok else st.error)(msg)
+                if ok:
+                    st.success(msg)
+                    st.session_state.auth_mode = "login"
+                    time.sleep(1)
+                    st.rerun()
+                else:
+                    st.error(msg)
 
-    st.markdown("</div>", unsafe_allow_html=True)
+        # Toggle to login
+        st.markdown(
+            '<div class="auth-toggle-row">'
+            "Already have an account? ",
+            unsafe_allow_html=True,
+        )
+        if st.button("Sign in", key="go_login", type="tertiary"):
+            st.session_state.auth_mode = "login"
+            st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    st.markdown('</div>', unsafe_allow_html=True)  # close auth-card
+
+    # Footer
+    st.markdown(
+        '<div class="auth-footer">'
+        "Built by Nilay, Dhruv & Jay · SGP-II Project · "
+        "Powered by local LLM + RAG"
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.markdown('</div>', unsafe_allow_html=True)  # close auth-page
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -590,6 +782,15 @@ def main() -> None:
     user = st.session_state.get("user")
 
     if not user:
+        # Hide sidebar completely on the login/register page
+        st.markdown(
+            """<style>
+            [data-testid="stSidebar"] { display: none !important; }
+            [data-testid="stSidebarCollapsedControl"] { display: none !important; }
+            .block-container { max-width: 100% !important; padding: 0 !important; }
+            </style>""",
+            unsafe_allow_html=True,
+        )
         _render_auth(store)
         return
 
