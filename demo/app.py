@@ -556,17 +556,6 @@ def _render_auth(store: AuthChatStore) -> None:
                     else:
                         st.error(msg)
 
-    # ── Footer ──
-    st.markdown(
-        """
-        <div style="text-align: center; margin-top: 24px; color: #64748b; font-size: 0.78rem; line-height: 1.5;">
-            FinSight AI · Built by Nilay, Dhruv & Jay · SGP-II Project<br>
-            <span style="color: #475569;">100% self-contained · Local LLM + RAG</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
 
 # ═══════════════════════════════════════════════════════════════════════
 #  SIDEBAR — user info, conversations, sign out
