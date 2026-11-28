@@ -71,10 +71,13 @@ class FinSightGenerator:
         # Attempt to load llama-cpp-python if GGUF file exists
         if self.model_path.exists():
             try:
-                from llama_cpp import Llama
+                import importlib
+
+                llama_module = importlib.import_module("llama_cpp")
+                llama_cls = getattr(llama_module, "Llama")
 
                 logger.info(f"Loading GGUF model from {self.model_path}...")
-                self.llm = Llama(
+                self.llm = llama_cls(
                     model_path=str(self.model_path),
                     n_ctx=2048,
                     n_threads=int(os.getenv("OMP_NUM_THREADS", "4")),
@@ -158,7 +161,13 @@ class FinSightGenerator:
             }
 
         # Format context into standard prompt structure
-        context_block = format_context_block(chunks, max_tokens=1800)
+        safe_chunks = []
+        for ch in chunks:
+            ch_copy = dict(ch)
+            if ch_copy.get("score") is None:
+                ch_copy["score"] = 0.0
+            safe_chunks.append(ch_copy)
+        context_block = format_context_block(safe_chunks, max_tokens=1800)
         prompt = build_prompt(clean_query, context_block)
 
         # 1. GGUF Inference
@@ -190,7 +199,7 @@ class FinSightGenerator:
                         "ticker": chunk.get("ticker", ""),
                         "fiscal_year": chunk.get("fiscal_year", 0),
                         "section": chunk.get("section", ""),
-                        "score": chunk.get("score", 0.0),
+                        "score": float(chunk.get("score") if chunk.get("score") is not None else 0.0),
                         "excerpt": chunk.get("text", "")[:200].replace("\n", " ").strip(),
                         "text": chunk.get("text", ""),
                     }
@@ -338,7 +347,7 @@ class FinSightGenerator:
         year_display = f"fiscal year {target_year}" if target_year else "the reported fiscal year"
 
         def _clean_text(t: str) -> str:
-            t = t.replace("\ufffd", "'").replace("•", "").replace("", "")
+            t = t.replace("\ufffd", "'").replace("•", "")
             t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
             t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", t)
             return re.sub(r"[ \t]+", " ", t).strip()
