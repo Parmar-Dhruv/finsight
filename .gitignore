@@ -154,3 +154,6 @@ TODO/
 
 # Local UI user/chat SQLite database
 data/*.db
+
+# Local report formatting / development drafts
+Report_Format_Development/
