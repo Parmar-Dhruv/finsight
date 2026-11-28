@@ -10,19 +10,78 @@ Run:
 
 from __future__ import annotations
 
+import base64
+import io
 import re
 import sys
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import streamlit as st
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from demo.auth_store import AuthChatStore
+
+LOGO_PATH = ROOT / "docs" / "FinSight_Logo.png"
+
+
+@lru_cache(maxsize=1)
+def _get_logo_icon() -> Optional[Image.Image]:
+    """Load the official squircle icon from docs/FinSight_Logo.png with clean rounded corners."""
+    if not LOGO_PATH.exists():
+        return None
+    try:
+        full = Image.open(LOGO_PATH).convert("RGBA")
+        w, h = full.size
+        # Crop the rounded-square icon region in FinSight_Logo.png (proportionally safe)
+        left, top = int(w * (431 / 1634)), int(h * (154 / 1439))
+        right, bottom = int(w * (1152 / 1634)), int(h * (874 / 1439))
+        icon = full.crop((left, top, right, bottom)).resize(
+            (160, 160), Image.Resampling.LANCZOS
+        )
+        # Apply 4x supersampled squircle alpha mask so corners are cleanly transparent
+        scale = 4
+        mask = Image.new("L", (160 * scale, 160 * scale), 0)
+        draw = ImageDraw.Draw(mask)
+        radius = int(160 * scale * 0.21)
+        draw.rounded_rectangle(
+            (0, 0, 160 * scale - 1, 160 * scale - 1), radius=radius, fill=255
+        )
+        mask = mask.resize((160, 160), Image.Resampling.LANCZOS)
+        icon.putalpha(mask)
+        return icon
+    except Exception:
+        return None
+
+
+@lru_cache(maxsize=1)
+def _get_logo_b64() -> str:
+    """Return base64-encoded PNG data URI string for inline HTML logo rendering."""
+    icon = _get_logo_icon()
+    if icon is None:
+        return ""
+    buf = io.BytesIO()
+    icon.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _logo_img_html(size: int = 44, extra_style: str = "") -> str:
+    """Render an inline <img> tag using the official FinSight AI logo."""
+    b64 = _get_logo_b64()
+    if not b64:
+        return ""
+    return (
+        f'<img src="data:image/png;base64,{b64}" alt="FinSight AI Logo" '
+        f'style="width:{size}px;height:{size}px;border-radius:22%;'
+        f'object-fit:cover;display:block;{extra_style}" />'
+    )
+
 
 # ── Company detection patterns ──────────────────────────────────────────
 COMPANY_PATTERNS: List[Tuple[str, str]] = [
@@ -45,7 +104,7 @@ EXAMPLE_QUERIES = [
 # ── Page config ─────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="FinSight AI",
-    page_icon="📊",
+    page_icon=_get_logo_icon() or str(LOGO_PATH),
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -330,15 +389,54 @@ def _render_sources(sources: List[Dict[str, Any]], answer_text: str = "") -> Non
 #  AUTH SCREEN
 # ═══════════════════════════════════════════════════════════════════════
 
+_CHART_BG_SVG = (
+    "data:image/svg+xml;utf8,"
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 800' preserveAspectRatio='xMaxYMid slice'>"
+    "<defs>"
+    "<linearGradient id='g1' x1='0' y1='0' x2='1' y2='1'>"
+    "<stop offset='0%25' stop-color='%2338bdf8' stop-opacity='0.22'/>"
+    "<stop offset='100%25' stop-color='%236366f1' stop-opacity='0.06'/>"
+    "</linearGradient>"
+    "<linearGradient id='fade' x1='0' y1='0' x2='1' y2='0'>"
+    "<stop offset='0%25' stop-color='white' stop-opacity='0'/>"
+    "<stop offset='45%25' stop-color='white' stop-opacity='0.45'/>"
+    "<stop offset='100%25' stop-color='white' stop-opacity='0.95'/>"
+    "</linearGradient>"
+    "<mask id='m'><rect width='800' height='800' fill='url(%23fade)'/></mask>"
+    "</defs>"
+    "<g mask='url(%23m)'>"
+    "<g stroke='%2394a3b8' stroke-opacity='0.11' stroke-width='1'>"
+    "<path d='M220 0V800M280 0V800M340 0V800M400 0V800M460 0V800M520 0V800M580 0V800M640 0V800M700 0V800M760 0V800'/>"
+    "<path d='M200 120H800M200 200H800M200 280H800M200 360H800M200 440H800M200 520H800M200 600H800M200 680H800'/>"
+    "</g>"
+    "<g fill='%2338bdf8' fill-opacity='0.14' stroke='%2338bdf8' stroke-opacity='0.22' stroke-width='1.5'>"
+    "<line x1='355' y1='420' x2='355' y2='540'/><rect x='349' y='450' width='12' height='60' rx='2'/>"
+    "<line x1='405' y1='380' x2='405' y2='510'/><rect x='399' y='410' width='12' height='70' rx='2'/>"
+    "<line x1='455' y1='400' x2='455' y2='525'/><rect x='449' y='430' width='12' height='55' rx='2'/>"
+    "<line x1='505' y1='330' x2='505' y2='475'/><rect x='499' y='355' width='12' height='85' rx='2'/>"
+    "<line x1='555' y1='290' x2='555' y2='450'/><rect x='549' y='320' width='12' height='90' rx='2'/>"
+    "<line x1='605' y1='240' x2='605' y2='420'/><rect x='599' y='265' width='12' height='105' rx='2'/>"
+    "<line x1='655' y1='210' x2='655' y2='390'/><rect x='649' y='235' width='12' height='110' rx='2'/>"
+    "<line x1='705' y1='165' x2='705' y2='340'/><rect x='699' y='190' width='12' height='95' rx='2'/>"
+    "<line x1='755' y1='140' x2='755' y2='315'/><rect x='749' y='165' width='12' height='100' rx='2'/>"
+    "</g>"
+    "<polyline fill='none' stroke='%237dd3fc' stroke-opacity='0.34' stroke-width='2.2' "
+    "points='260,555 310,520 355,535 405,455 455,470 505,390 555,345 605,280 655,255 705,205 785,165'/>"
+    "<polyline fill='none' stroke='%236366f1' stroke-opacity='0.24' stroke-width='1.5' "
+    "points='260,605 320,585 380,570 440,540 500,505 560,465 620,420 680,385 780,330'/>"
+    "</g></svg>"
+)
+
+
 def _render_auth(store: AuthChatStore) -> None:
     if "auth_mode" not in st.session_state:
         st.session_state.auth_mode = "login"
 
-    # Scoped styling for the Auth page
+    # Scoped styling for the split-screen Auth page
     st.markdown(
-        """
+        f"""
         <style>
-        /* Hide sidebar and Streamlit headers on auth page */
+        /* Hide sidebar and Streamlit chrome on auth page */
         [data-testid="stSidebar"],
         [data-testid="stSidebarCollapsedControl"],
         [data-testid="stAppDeployButton"],
@@ -346,215 +444,356 @@ def _render_auth(store: AuthChatStore) -> None:
         .stDeployButton,
         #MainMenu,
         footer,
-        header {
+        header {{
             display: none !important;
             visibility: hidden !important;
-        }
+        }}
 
-        /* Perfectly centered card layout */
-        .block-container {
-            max-width: 440px !important;
-            padding-top: 3.5rem !important;
-            padding-bottom: 2.5rem !important;
-            margin: 0 auto !important;
-        }
+        /* Full-bleed split viewport */
+        [data-testid="stAppViewContainer"],
+        .stApp {{
+            background: #10131c !important;
+        }}
+        .block-container {{
+            max-width: 100% !important;
+            padding: 0 !important;
+            margin: 0 !important;
+        }}
+        section[data-testid="stMain"] > div {{
+            padding: 0 !important;
+        }}
 
-        /* Container card styling */
-        [data-testid="stVerticalBlockBorderWrapper"] {
-            background: #141721 !important;
-            border: 1px solid rgba(255, 255, 255, 0.08) !important;
-            border-radius: 18px !important;
-            box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04) !important;
-            padding: 1.6rem !important;
-        }
+        /* Left hero panel with financial grid & radial glow */
+        .st-key-auth_left {{
+            min-height: 100vh !important;
+            background-color: #0b0e15 !important;
+            background-image:
+                radial-gradient(ellipse 72% 60% at 88% 45%, rgba(56, 189, 248, 0.16) 0%, rgba(79, 70, 229, 0.09) 42%, transparent 72%),
+                url("{_CHART_BG_SVG}") !important;
+            background-size: cover !important;
+            background-position: right center !important;
+            border-right: 1px solid rgba(255, 255, 255, 0.06) !important;
+            display: flex !important;
+            flex-direction: column !important;
+            justify-content: center !important;
+            padding: 3rem 3.5rem 3rem 9% !important;
+        }}
 
-        /* Form text inputs */
-        .stTextInput input {
-            background-color: #0c0e14 !important;
-            color: #f1f5f9 !important;
-            border: 1px solid rgba(255, 255, 255, 0.12) !important;
-            border-radius: 10px !important;
-            padding: 0.65rem 0.9rem !important;
-            font-size: 0.95rem !important;
-        }
-        .stTextInput input:focus {
-            border-color: #6366f1 !important;
-            box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25) !important;
-        }
-        .stTextInput label {
-            color: #94a3b8 !important;
-            font-size: 0.88rem !important;
-            font-weight: 500 !important;
-        }
+        /* Right auth panel */
+        .st-key-auth_right {{
+            min-height: 100vh !important;
+            background: #10131c !important;
+            display: flex !important;
+            flex-direction: column !important;
+            justify-content: center !important;
+            align-items: center !important;
+            padding: 2.25rem 1.75rem !important;
+        }}
 
-        /* Primary button: Indigo Gradient (replaces default Streamlit red) */
-        button[kind="primary"],
-        div[data-testid="stFormSubmitButton"] > button,
-        button[data-testid="baseButton-primary"] {
-            background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%) !important;
+        /* Auth card container */
+        .st-key-auth_card {{
+            background: #141824 !important;
+            border: 1px solid rgba(255, 255, 255, 0.09) !important;
+            border-radius: 16px !important;
+            box-shadow: 0 22px 55px rgba(0, 0, 0, 0.55) !important;
+            padding: 1.5rem 1.45rem 1.4rem 1.45rem !important;
+        }}
+
+        /* Pill toggle track [ Sign In | Create Account ] */
+        .st-key-auth_pill_track {{
+            background: #0b0e15 !important;
+            border: 1px solid rgba(255, 255, 255, 0.14) !important;
+            border-radius: 9999px !important;
+            padding: 3px !important;
+            width: fit-content !important;
+            margin: 0 auto 0.35rem auto !important;
+            gap: 2px !important;
+        }}
+        .st-key-auth_pill_track button {{
+            border-radius: 9999px !important;
+            padding: 0.34rem 1.05rem !important;
+            font-size: 0.82rem !important;
+            min-height: 0 !important;
+            line-height: 1.25 !important;
+            white-space: nowrap !important;
+        }}
+        .st-key-auth_pill_track button[kind="primary"] {{
+            background: #5258f6 !important;
             color: #ffffff !important;
             border: none !important;
-            border-radius: 10px !important;
-            padding: 0.65rem 1rem !important;
             font-weight: 600 !important;
-            font-size: 0.95rem !important;
-            letter-spacing: 0.3px !important;
-            box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35) !important;
-            transition: all 0.2s ease !important;
-        }
-        button[kind="primary"]:hover,
-        div[data-testid="stFormSubmitButton"] > button:hover,
-        button[data-testid="baseButton-primary"]:hover {
-            background: linear-gradient(135deg, #818cf8 0%, #6366f1 100%) !important;
-            box-shadow: 0 6px 20px rgba(99, 102, 241, 0.5) !important;
-            transform: translateY(-1px) !important;
-        }
-
-        /* Secondary button: Clean dark outlined button */
-        button[kind="secondary"],
-        div[data-testid="stButton"] > button[kind="secondary"],
-        button[data-testid="baseButton-secondary"] {
-            background: rgba(255, 255, 255, 0.03) !important;
-            color: #cbd5e1 !important;
-            border: 1px solid rgba(255, 255, 255, 0.12) !important;
-            border-radius: 10px !important;
-            padding: 0.6rem 1rem !important;
-            font-weight: 500 !important;
-            font-size: 0.9rem !important;
-            transition: all 0.2s ease !important;
-        }
-        button[kind="secondary"]:hover,
-        div[data-testid="stButton"] > button[kind="secondary"]:hover,
-        button[data-testid="baseButton-secondary"]:hover {
-            background: rgba(99, 102, 241, 0.08) !important;
-            border-color: rgba(99, 102, 241, 0.4) !important;
-            color: #e0e7ff !important;
-        }
-
-        /* Tertiary button: Link style */
-        button[kind="tertiary"],
-        div[data-testid="stButton"] > button[kind="tertiary"],
-        button[data-testid="baseButton-tertiary"] {
-            color: #818cf8 !important;
-            font-weight: 600 !important;
+            box-shadow: 0 2px 10px rgba(82, 88, 246, 0.45) !important;
+        }}
+        .st-key-auth_pill_track button[kind="secondary"] {{
             background: transparent !important;
+            color: #9aa4b8 !important;
             border: none !important;
-            padding: 0 !important;
+            font-weight: 500 !important;
+            box-shadow: none !important;
+        }}
+        .st-key-auth_pill_track button[kind="secondary"]:hover {{
+            color: #e2e8f0 !important;
+            background: rgba(255, 255, 255, 0.04) !important;
+        }}
+
+        /* Form inputs inside auth card */
+        .st-key-auth_card .stTextInput input {{
+            background-color: #0b0e15 !important;
+            color: #f1f5f9 !important;
+            border: 1px solid rgba(255, 255, 255, 0.12) !important;
+            border-radius: 8px !important;
+            padding: 0.62rem 0.85rem !important;
+            font-size: 0.9rem !important;
+        }}
+        .st-key-auth_card .stTextInput input::placeholder {{
+            color: #5b6478 !important;
+        }}
+        .st-key-auth_card .stTextInput input:focus {{
+            border-color: #5258f6 !important;
+            box-shadow: 0 0 0 2px rgba(82, 88, 246, 0.25) !important;
+        }}
+        .st-key-auth_card .stTextInput label {{
+            color: #a1abbf !important;
+            font-size: 0.82rem !important;
+            font-weight: 500 !important;
+        }}
+
+        /* Continue / Create Account primary CTA */
+        .st-key-auth_card div[data-testid="stFormSubmitButton"] > button {{
+            background: #5258f6 !important;
+            color: #ffffff !important;
+            border: none !important;
+            border-radius: 8px !important;
+            padding: 0.62rem 1rem !important;
+            font-weight: 600 !important;
+            font-size: 0.92rem !important;
+            box-shadow: 0 4px 14px rgba(82, 88, 246, 0.35) !important;
+            transition: all 0.2s ease !important;
+            margin-top: 0.25rem !important;
+        }}
+        .st-key-auth_card div[data-testid="stFormSubmitButton"] > button:hover {{
+            background: #6369ff !important;
+            box-shadow: 0 6px 20px rgba(82, 88, 246, 0.48) !important;
+            transform: translateY(-1px) !important;
+        }}
+
+        /* Continue with Demo Account button */
+        .st-key-auth_card div[data-testid="stButton"] > button[kind="secondary"] {{
+            background: rgba(255, 255, 255, 0.02) !important;
+            color: #e2e8f0 !important;
+            border: 1px solid rgba(255, 255, 255, 0.14) !important;
+            border-radius: 8px !important;
+            padding: 0.58rem 1rem !important;
+            font-weight: 500 !important;
             font-size: 0.88rem !important;
-        }
-        button[kind="tertiary"]:hover,
-        div[data-testid="stButton"] > button[kind="tertiary"]:hover,
-        button[data-testid="baseButton-tertiary"]:hover {
-            color: #a5b4fc !important;
-            background: transparent !important;
-            text-decoration: underline !important;
-        }
+            transition: all 0.2s ease !important;
+        }}
+        .st-key-auth_card div[data-testid="stButton"] > button[kind="secondary"]:hover {{
+            background: rgba(255, 255, 255, 0.06) !important;
+            border-color: rgba(255, 255, 255, 0.26) !important;
+            color: #ffffff !important;
+        }}
+
+        /* Responsive stacking on narrow viewports */
+        @media (max-width: 900px) {{
+            .st-key-auth_left {{
+                min-height: auto !important;
+                padding: 2.5rem 1.5rem !important;
+                border-right: none !important;
+                border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+            }}
+            .st-key-auth_right {{
+                min-height: auto !important;
+                padding: 2rem 1rem 3rem 1rem !important;
+            }}
+        }}
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-    # ── Top Branding (Centered) ──
-    st.markdown(
-        """
-        <div style="text-align: center; margin-bottom: 24px;">
-            <div style="display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 52px; background: linear-gradient(135deg, #6366f1, #3b82f6, #06b6d4); border-radius: 14px; box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35); margin-bottom: 12px;">
-                <span style="font-size: 26px;">📊</span>
-            </div>
-            <h1 style="font-size: 1.85rem; font-weight: 700; color: #f8fafc; margin: 0 0 6px 0; letter-spacing: -0.5px;">FinSight AI</h1>
-            <p style="color: #94a3b8; font-size: 0.92rem; margin: 0;">AI-powered SEC 10-K financial research assistant</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    left_col, right_col = st.columns([1.08, 1], gap=None, vertical_alignment="top")
 
-    # ── Card Container ──
-    with st.container(border=True):
-        # Segmented mode switch
-        col_tab1, col_tab2 = st.columns(2)
-        is_login = st.session_state.auth_mode == "login"
-        with col_tab1:
-            if st.button("Sign In", key="tab_login", type="primary" if is_login else "secondary", use_container_width=True):
-                st.session_state.auth_mode = "login"
-                st.rerun()
-        with col_tab2:
-            if st.button("Create Account", key="tab_register", type="secondary" if is_login else "primary", use_container_width=True):
-                st.session_state.auth_mode = "register"
-                st.rerun()
-
-        st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-
-        if is_login:
-            # ─── SIGN IN ───
+    # ── LEFT PANEL: Institutional hero ─────────────────────────────────
+    with left_col:
+        with st.container(key="auth_left"):
+            brand_icon = _logo_img_html(
+                42, "box-shadow: 0 6px 20px rgba(56, 189, 248, 0.25);"
+            )
             st.markdown(
-                """
-                <div style="margin-bottom: 14px;">
-                    <h3 style="font-size: 1.15rem; font-weight: 600; color: #f1f5f9; margin: 0 0 2px 0;">Welcome back</h3>
-                    <p style="color: #64748b; font-size: 0.84rem; margin: 0;">Enter your credentials to continue</p>
+                f"""
+                <div style="max-width: 500px;">
+                    <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 2.1rem;">
+                        {brand_icon}
+                        <span style="font-size: 1.48rem; font-weight: 700; color: #f8fafc; letter-spacing: -0.02em;">
+                            FinSight AI
+                        </span>
+                    </div>
+                    <h1 style="font-size: clamp(2.1rem, 3.3vw, 3.05rem); font-weight: 700; line-height: 1.14; color: #f8fafc; margin: 0 0 1.85rem 0; letter-spacing: -0.025em;">
+                        Institutional-grade<br>SEC 10-K intelligence
+                    </h1>
+                    <div style="display: flex; flex-direction: column; gap: 0.9rem; color: #a1abbf; font-size: 1.02rem; line-height: 1.5;">
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <span style="color: #6b768c; font-size: 1.2rem; line-height: 1;">•</span>
+                            <span>Deep AI-powered document analysis</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <span style="color: #6b768c; font-size: 1.2rem; line-height: 1;">•</span>
+                            <span>Real-time market sentiment insights</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <span style="color: #6b768c; font-size: 1.2rem; line-height: 1;">•</span>
+                            <span>Automated financial statement extraction</span>
+                        </div>
+                    </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            with st.form("login_form", clear_on_submit=False):
-                email = st.text_input("Email address", placeholder="you@example.com")
-                pwd = st.text_input("Password", type="password", placeholder="••••••••")
-                submit = st.form_submit_button("Continue", type="primary", use_container_width=True)
-                if submit:
-                    user = store.authenticate_user(email, pwd)
-                    if user:
-                        st.session_state.user = user
-                        st.session_state.active_session = None
-                        st.rerun()
-                    else:
-                        st.error("Invalid email or password.")
-
-            # Divider
+    # ── RIGHT PANEL: Centered auth card ────────────────────────────────
+    with right_col:
+        with st.container(
+            key="auth_right",
+            horizontal_alignment="center",
+            vertical_alignment="center",
+        ):
+            center_icon = _logo_img_html(
+                52,
+                "margin: 0 auto 14px auto; box-shadow: 0 8px 26px rgba(82, 88, 246, 0.35);",
+            )
             st.markdown(
-                """
-                <div style="display: flex; align-items: center; text-align: center; margin: 16px 0 14px 0;">
-                    <div style="flex-grow: 1; height: 1px; background: rgba(255, 255, 255, 0.08);"></div>
-                    <span style="padding: 0 10px; color: #64748b; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.5px;">or</span>
-                    <div style="flex-grow: 1; height: 1px; background: rgba(255, 255, 255, 0.08);"></div>
+                f"""
+                <div style="text-align: center; margin-bottom: 1.35rem;">
+                    {center_icon}
+                    <h2 style="font-size: 1.78rem; font-weight: 700; color: #f8fafc; margin: 0 0 4px 0; letter-spacing: -0.025em;">
+                        FinSight AI
+                    </h2>
+                    <p style="color: #8e98ab; font-size: 0.88rem; margin: 0;">
+                        AI-powered SEC 10-K financial research assistant
+                    </p>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            # Instant Demo Access
-            if st.button("⚡ Continue with Demo Account", key="btn_demo", type="secondary", use_container_width=True):
-                user = store.authenticate_user("demo@finsight.ai", "finsight123")
-                if user:
-                    st.session_state.user = user
-                    st.session_state.active_session = None
-                    st.rerun()
+            with st.container(border=True, width=392, key="auth_card"):
+                is_login = st.session_state.auth_mode == "login"
 
-        else:
-            # ─── CREATE ACCOUNT ───
-            st.markdown(
-                """
-                <div style="margin-bottom: 14px;">
-                    <h3 style="font-size: 1.15rem; font-weight: 600; color: #f1f5f9; margin: 0 0 2px 0;">Create an account</h3>
-                    <p style="color: #64748b; font-size: 0.84rem; margin: 0;">Start your SEC 10-K financial research</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-            with st.form("register_form", clear_on_submit=False):
-                name = st.text_input("Full name", placeholder="Ada Lovelace")
-                new_email = st.text_input("Email address", placeholder="you@example.com")
-                new_pwd = st.text_input("Password (min 6 characters)", type="password", placeholder="••••••••")
-                reg = st.form_submit_button("Create Account", type="primary", use_container_width=True)
-                if reg:
-                    ok, msg = store.register_user(name, new_email, new_pwd)
-                    if ok:
-                        st.success(msg)
+                # Pill toggle inside card
+                with st.container(
+                    horizontal=True,
+                    horizontal_alignment="center",
+                    gap=None,
+                    key="auth_pill_track",
+                ):
+                    if st.button(
+                        "Sign In",
+                        key="tab_login",
+                        type="primary" if is_login else "secondary",
+                    ):
                         st.session_state.auth_mode = "login"
-                        time.sleep(1)
                         st.rerun()
-                    else:
-                        st.error(msg)
+                    if st.button(
+                        "Create Account",
+                        key="tab_register",
+                        type="secondary" if is_login else "primary",
+                    ):
+                        st.session_state.auth_mode = "register"
+                        st.rerun()
+
+                if is_login:
+                    st.markdown(
+                        """
+                        <div style="text-align: center; margin: 0.65rem 0 0.85rem 0;">
+                            <h3 style="font-size: 1.18rem; font-weight: 600; color: #f8fafc; margin: 0 0 3px 0;">
+                                Welcome back
+                            </h3>
+                            <p style="color: #7d8699; font-size: 0.8rem; margin: 0;">
+                                Enter your credentials to continue
+                            </p>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                    with st.form("login_form", border=False, clear_on_submit=False):
+                        email = st.text_input("Email address", placeholder="you@example.com")
+                        pwd = st.text_input(
+                            "Password", type="password", placeholder="Password"
+                        )
+                        submit = st.form_submit_button(
+                            "Continue", type="primary", use_container_width=True
+                        )
+                        if submit:
+                            user = store.authenticate_user(email, pwd)
+                            if user:
+                                st.session_state.user = user
+                                st.session_state.active_session = None
+                                st.rerun()
+                            else:
+                                st.error("Invalid email or password.")
+
+                    st.markdown(
+                        """
+                        <div style="display: flex; align-items: center; text-align: center; margin: 0.85rem 0 0.85rem 0;">
+                            <div style="flex-grow: 1; height: 1px; background: rgba(255, 255, 255, 0.08);"></div>
+                            <span style="padding: 0 10px; color: #64748b; font-size: 0.78rem;">or</span>
+                            <div style="flex-grow: 1; height: 1px; background: rgba(255, 255, 255, 0.08);"></div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                    if st.button(
+                        "⚡ Continue with Demo Account",
+                        key="btn_demo",
+                        type="secondary",
+                        use_container_width=True,
+                    ):
+                        user = store.authenticate_user("demo@finsight.ai", "finsight123")
+                        if user:
+                            st.session_state.user = user
+                            st.session_state.active_session = None
+                            st.rerun()
+
+                else:
+                    st.markdown(
+                        """
+                        <div style="text-align: center; margin: 0.65rem 0 0.85rem 0;">
+                            <h3 style="font-size: 1.18rem; font-weight: 600; color: #f8fafc; margin: 0 0 3px 0;">
+                                Create an account
+                            </h3>
+                            <p style="color: #7d8699; font-size: 0.8rem; margin: 0;">
+                                Start your SEC 10-K financial research
+                            </p>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                    with st.form("register_form", border=False, clear_on_submit=False):
+                        name = st.text_input("Full name", placeholder="Ada Lovelace")
+                        new_email = st.text_input(
+                            "Email address", placeholder="you@example.com"
+                        )
+                        new_pwd = st.text_input(
+                            "Password (min 6 characters)",
+                            type="password",
+                            placeholder="Password",
+                        )
+                        reg = st.form_submit_button(
+                            "Create Account", type="primary", use_container_width=True
+                        )
+                        if reg:
+                            ok, msg = store.register_user(name, new_email, new_pwd)
+                            if ok:
+                                st.success(msg)
+                                st.session_state.auth_mode = "login"
+                                time.sleep(1)
+                                st.rerun()
+                            else:
+                                st.error(msg)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -582,8 +821,17 @@ def _render_sidebar(store: AuthChatStore, user: Dict[str, Any]) -> int:
     active = st.session_state.active_session
 
     with st.sidebar:
+        # ── Brand header ──
+        sb_icon = _logo_img_html(30)
+        st.markdown(
+            f'<div style="display:flex;align-items:center;gap:10px;margin-bottom:0.8rem;">'
+            f'{sb_icon}'
+            f'<span style="font-size:1.15rem;font-weight:700;color:#f8fafc;letter-spacing:-0.015em;">FinSight AI</span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
         # ── User + sign-out ──
-        st.markdown(f"### 👤 {user['name']}")
+        st.markdown(f"**👤 {user['name']}**")
         st.caption(user["email"])
         if st.button("Sign Out", use_container_width=True):
             for k in ("user", "active_session", "pending_prompt"):
@@ -625,12 +873,18 @@ def _render_sidebar(store: AuthChatStore, user: Dict[str, Any]) -> int:
 
 def _render_chat(store: AuthChatStore, user: Dict[str, Any], session_id: int) -> None:
     messages = store.get_messages(session_id)
+    assistant_avatar = _get_logo_icon()
 
     # ── Welcome screen (empty conversation) ──
     if not messages:
+        welcome_icon = _logo_img_html(
+            52,
+            "margin: 0 auto 14px auto; box-shadow: 0 8px 24px rgba(82, 88, 246, 0.3);",
+        )
         st.markdown(
-            '<div class="welcome-area">'
-            "<h2>📊 What would you like to know?</h2>"
+            f'<div class="welcome-area">'
+            f"{welcome_icon}"
+            "<h2>What would you like to know?</h2>"
             "<p style='color:#888'>Ask about revenue, margins, risks, or any details "
             "from Apple, Microsoft, Amazon, Alphabet, Meta, or NVIDIA SEC 10-K filings.</p>"
             "</div>",
@@ -648,7 +902,8 @@ def _render_chat(store: AuthChatStore, user: Dict[str, Any], session_id: int) ->
 
     # ── Render history ──
     for msg in messages:
-        with st.chat_message(msg["role"]):
+        avatar = assistant_avatar if msg["role"] == "assistant" else None
+        with st.chat_message(msg["role"], avatar=avatar):
             if msg["role"] == "assistant":
                 meta = msg.get("metadata", {})
                 if meta.get("is_refusal"):
@@ -688,7 +943,7 @@ def _handle_input(
         st.markdown(prompt)
 
     # ── Generate answer ──
-    with st.chat_message("assistant"):
+    with st.chat_message("assistant", avatar=_get_logo_icon()):
         generator = _get_generator()
         route = generator.classify_query(prompt)
 
