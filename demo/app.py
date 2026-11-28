@@ -96,8 +96,24 @@ st.markdown(
     }
     .source-card .src-text {
         font-size: 0.85em;
-        line-height: 1.5;
+        line-height: 1.55;
         color: inherit;
+    }
+    .source-card table.src-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 0.4rem 0;
+        font-size: 0.83em;
+    }
+    .source-card table.src-table th,
+    .source-card table.src-table td {
+        border: 1px solid rgba(128, 128, 128, 0.25);
+        padding: 4px 8px;
+        text-align: left;
+    }
+    .source-card table.src-table tr:first-child td {
+        font-weight: 600;
+        background: rgba(31, 111, 235, 0.08);
     }
 
     /* ---- Auth container ---- */
@@ -174,27 +190,56 @@ def _badge_html(answer: str) -> str:
     )
 
 
+def _escape_html(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _format_source_excerpt(text: str) -> str:
-    """Clean raw SEC text and pipe-delimited table artifacts for human display."""
+    """Format raw SEC text and pipe-delimited tables into readable HTML for source cards."""
     if not text:
         return ""
     t = text.replace("\ufffd", "'")
     t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", t)
     t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
-    lines = []
-    for line in t.splitlines():
-        line = line.strip()
+
+    # Limit total raw characters processed cleanly before rendering HTML
+    if len(t) > 650:
+        cut = t[:650].rsplit(" ", 1)[0]
+        t = cut.rstrip(",;:") + "…"
+
+    html_parts: List[str] = []
+    table_rows: List[List[str]] = []
+
+    def _flush_table() -> None:
+        if not table_rows:
+            return
+        max_cols = max(len(r) for r in table_rows)
+        rows_html = []
+        for r in table_rows[:8]:
+            padded = r + [""] * (max_cols - len(r))
+            cells_html = "".join(f"<td>{_escape_html(c)}</td>" for c in padded)
+            rows_html.append(f"<tr>{cells_html}</tr>")
+        html_parts.append(f'<table class="src-table">{"".join(rows_html)}</table>')
+        table_rows.clear()
+
+    for raw_line in t.splitlines():
+        line = raw_line.strip()
         if not line or set(line).issubset({"|", "-", " ", ":"}):
             continue
         if line.startswith("|"):
-            cells = [c.strip() for c in line.split("|") if c.strip() and not set(c.strip()).issubset({"-", ":"})]
+            cells = [
+                c.strip()
+                for c in line.split("|")
+                if c.strip() and not set(c.strip()).issubset({"-", ":"})
+            ]
             if cells:
-                lines.append(" · ".join(cells))
+                table_rows.append(cells)
         else:
-            lines.append(line)
-    cleaned = "\n".join(lines)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned[:500] + ("…" if len(cleaned) > 500 else "")
+            _flush_table()
+            html_parts.append(_escape_html(line))
+
+    _flush_table()
+    return "<br>".join(html_parts)
 
 
 def _render_sources(sources: List[Dict[str, Any]]) -> None:

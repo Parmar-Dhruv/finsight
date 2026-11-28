@@ -68,11 +68,15 @@ _UNSUPPORTED_COMPANY_PAT = re.compile(
     re.IGNORECASE,
 )
 _FINANCE_TOPIC_PAT = re.compile(
-    r"\b(10-?k|10-?q|sec|filing|filings|finance|financial|revenue|sales|income|profit|margin|ebitda|eps|capex|capital\s+expenditure|working\s+capital|capital\s+structure|asset|liability|equity|debt|cash\s*flow|balance\s*sheet|income\s*statement|dividend|valuation|p/e|ratio|risk|antitrust|segment|operating|fiscal|accounting|audit|gaap|stock|share|market|earnings|investment|investing|portfolio|etf|bond)\b",
+    r"\b(10-?k|10-?q|sec|filing|filings|finance|financial|revenue|sales|income|profit|loss|margin|ebitda|eps|capex|capital\s+expenditure|working\s+capital|capital\s+structure|cost\s+of\s+capital|asset|liability|equity|debt|cash\s*flow|balance\s*sheet|income\s*statement|dividend|valuation|p/e|pe\s+ratio|roi|roe|roa|ratio|risk|antitrust|segment|operating|fiscal|accounting|audit|gaap|stock|share|market|earnings|investment|investing|invest|portfolio|etf|mutual\s+fund|bond|tax|inflation|interest\s+rate|gdp|ipo|banking|economy|economic|recession|fed|nasdaq|nyse|companies|company)\b",
     re.IGNORECASE,
 )
 _GREETING_PAT = re.compile(
-    r"^\s*(hi|hello|hey|good\s*(morning|afternoon|evening)|who\s+are\s+you|what\s+can\s+you\s+do|help)\b",
+    r"^\s*(h+i+|h+e+l+o+|h+e+y+|hlo+|yo+|sup+|namaste|greetings|good\s*(morning|afternoon|evening|night)|how\s+are\s+you|what'?s\s+up|who\s+are\s+you|what\s+(?:are|can)\s+you\s+(?:do|help)|help)\b",
+    re.IGNORECASE,
+)
+_THANKS_PAT = re.compile(
+    r"^\s*(thank(?:s|\s+you)|thx|ty|ok(?:ay)?|nice|great|awesome|cool|bye+)\b",
     re.IGNORECASE,
 )
 
@@ -188,7 +192,7 @@ class FinSightGenerator:
         q_s = (question or "").strip()
         if not q_s:
             return "refuse"
-        if _GREETING_PAT.search(q_s) and len(q_s.split()) <= 10:
+        if (_GREETING_PAT.search(q_s) or _THANKS_PAT.search(q_s)) and len(q_s.split()) <= 10:
             return "greeting"
         if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
             return "refuse"
@@ -206,6 +210,18 @@ class FinSightGenerator:
         """Answers general finance / SEC concept questions using local FinSight LLM."""
         t_start = time.perf_counter()
         q_clean = (question or "").strip()
+
+        if _THANKS_PAT.search(q_clean) and len(q_clean.split()) <= 10:
+            return {
+                "answer": "You're welcome! Let me know if you have any more questions about SEC 10-K filings or finance.",
+                "sources": [],
+                "citations": [],
+                "has_citation": False,
+                "is_refusal": False,
+                "is_general": True,
+                "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+                "backend": self.backend,
+            }
 
         if _GREETING_PAT.search(q_clean) and len(q_clean.split()) <= 10:
             answer = (
@@ -227,6 +243,8 @@ class FinSightGenerator:
 
         sys_msg = (
             "You are FinSight AI, a knowledgeable financial and accounting research assistant. "
+            "Your 10-K knowledge base covers FY2023-FY2024 SEC Form 10-K filings for six companies: "
+            "Apple (AAPL), Microsoft (MSFT), Amazon (AMZN), Alphabet (GOOGL), Meta (META), and NVIDIA (NVDA). "
             "Explain general finance, accounting, and SEC filing concepts clearly, accurately, and concisely "
             "(under 200 words) using clean markdown formatting. Do not fabricate specific company metrics."
         )
