@@ -205,6 +205,20 @@ def _escape_html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _is_heading_line(line: str) -> bool:
+    """Detect short SEC section headings, dates, locations, or signature lines."""
+    if len(line) > 95 or line.endswith((".", ",", ";", "?", "!", "…")):
+        return False
+    if line.startswith(("Signed by:", "•", "- ", "(")):
+        return True
+    if line.isupper():
+        return True
+    words = [w for w in re.findall(r"[A-Za-z]+", line) if len(w) > 3]
+    if 1 <= len(line.split()) <= 12 and words and all(w[0].isupper() for w in words):
+        return True
+    return False
+
+
 def _format_source_excerpt(text: str) -> str:
     """Format raw SEC text and pipe-delimited tables into readable HTML for source cards."""
     if not text:
@@ -212,6 +226,10 @@ def _format_source_excerpt(text: str) -> str:
     t = text.replace("\ufffd", "'")
     t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", t)
     t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
+
+    # Convert SEC electronic signature markers ('/s/ Name') into human-friendly text
+    t = re.sub(r"(?im)^/s/\s*\r?\n\s*", "Signed by: ", t)
+    t = re.sub(r"(?i)/s/\s*", "Signed by: ", t)
 
     # Strip SEC EDGAR page numbers, Table of Contents headers, and divider lines
     t = re.sub(r"(?im)^\s*\d{1,3}\s*\r?\n\s*Table\s+of\s*\r?\n?\s*Contents\s*$", "", t)
@@ -238,17 +256,24 @@ def _format_source_excerpt(text: str) -> str:
             if merged and re.fullmatch(r"\(\d+\)", merged[-1]):
                 merged[-1] = f"{merged[-1]} {l}"
                 continue
-            if (
+            if _is_heading_line(l) or (merged and _is_heading_line(merged[-1])):
+                merged.append(l)
+            elif (
                 merged
                 and not merged[-1].endswith((".", "?", "!", ":", ";", "…"))
-                and not merged[-1].isupper()
-                and not l.isupper()
             ):
                 merged[-1] = f"{merged[-1]} {l}"
             else:
                 merged.append(l)
-        for m in merged:
-            html_parts.append(_escape_html(m))
+
+        for i, m in enumerate(merged):
+            if i == 0 and not html_parts and m and m[0].islower():
+                m = f"… {m}"
+            escaped = _escape_html(m)
+            if _is_heading_line(m) and not m.startswith(("•", "- ", "(")):
+                html_parts.append(f"<strong>{escaped}</strong>")
+            else:
+                html_parts.append(escaped)
         prose_buffer.clear()
 
     def _flush_table() -> None:

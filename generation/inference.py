@@ -372,14 +372,14 @@ class FinSightGenerator:
                 stop=["<|eot_id|>", "Question:"],
             )
             raw_answer = output["choices"][0]["text"].strip()
-            answer = self._postprocess_llm_answer(raw_answer, chunks)
+            answer = self._postprocess_llm_answer(raw_answer, chunks, clean_query)
         # 2. Local Ollama GGUF Inference (finsight-llama3)
         elif self.backend == "ollama" and self.ollama_model:
             try:
                 raw_answer = self._call_ollama(
                     prompt, max_tokens=max_tokens, temperature=temperature
                 )
-                answer = self._postprocess_llm_answer(raw_answer, chunks)
+                answer = self._postprocess_llm_answer(raw_answer, chunks, clean_query)
             except Exception as exc:
                 logger.warning(f"Ollama inference failed ({exc}). Falling back to domain synthesis.")
                 answer = self._synthesize_grounded_answer(clean_query, chunks)
@@ -471,9 +471,9 @@ class FinSightGenerator:
     # ─── Internal Synthesis & Postprocessing ─────────────────────────────────
 
     def _postprocess_llm_answer(
-        self, raw_answer: str, chunks: List[Dict[str, Any]]
+        self, raw_answer: str, chunks: List[Dict[str, Any]], question: str = ""
     ) -> str:
-        """Ensures the generated answer satisfies citation and refusal requirements."""
+        """Ensures citation compliance, refusal handling, and fluent sentence framing."""
         ans = raw_answer.strip()
         if not ans:
             return REFUSAL_MESSAGE
@@ -484,10 +484,49 @@ class FinSightGenerator:
             or "cannot answer this question based on the provided" in ans.lower()
         ):
             return REFUSAL_MESSAGE
-        if has_citation(ans):
-            return ans
-        # If model generated a factual answer without citation tag, attach primary source
-        return f"{ans} [SOURCE 1]"
+
+        if not has_citation(ans):
+            ans = f"{ans} [SOURCE 1]"
+
+        # Expand terse numeric-only fine-tuned fragments (e.g. "$391,035 million [SOURCE 3]")
+        # into a full human-friendly sentence grounded in the cited filing metadata.
+        core_text = re.sub(r"\[SOURCE\s+\d+\]", "", ans).strip().rstrip(".")
+        if len(core_text.split()) <= 6 and chunks:
+            src_match = re.search(r"\[SOURCE\s+(\d+)\]", ans)
+            src_idx = int(src_match.group(1)) if src_match else 1
+            chunk_idx = max(0, min(src_idx - 1, len(chunks) - 1))
+            cited_chunk = chunks[chunk_idx]
+            ticker_names = {
+                "AAPL": "Apple Inc.",
+                "MSFT": "Microsoft Corporation",
+                "AMZN": "Amazon.com, Inc.",
+                "GOOGL": "Alphabet Inc.",
+                "META": "Meta Platforms, Inc.",
+                "NVDA": "NVIDIA Corporation",
+            }
+            tick = str(cited_chunk.get("ticker", "") or "").upper()
+            comp = ticker_names.get(tick, tick or "the company")
+            fy = cited_chunk.get("fiscal_year")
+            fy_label = f"FY{fy} " if fy else ""
+            q_low = (question or "").lower()
+            if "net sales" in q_low:
+                metric_phrase = "total net sales were"
+            elif "capital expenditure" in q_low or "capex" in q_low:
+                metric_phrase = "capital expenditures were"
+            elif "operating income" in q_low:
+                metric_phrase = "operating income was"
+            elif "net income" in q_low:
+                metric_phrase = "net income was"
+            elif "revenue" in q_low:
+                metric_phrase = "reported revenue was"
+            else:
+                metric_phrase = "the reported value is"
+            return (
+                f"According to **{comp}'s {fy_label}Form 10-K**, "
+                f"{metric_phrase} **{core_text}** [SOURCE {src_idx}]."
+            )
+
+        return ans
 
     def _synthesize_grounded_answer(
         self, question: str, chunks: List[Dict[str, Any]]
