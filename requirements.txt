@@ -19,13 +19,13 @@ pandas                 # Tabular data handling for parsed filing chunks
 # ─── Embeddings & Vector Index (embed.py, index.py) ───────────────────────────
 sentence-transformers  # Embedding models: bge-large-en, cross-encoder for reranking
 qdrant-client          # Qdrant Vector Database — local embedded & cloud support
-faiss-cpu              # Optional local FAISS vector index comparison
+# faiss-cpu              # Optional local FAISS comparison (requires Python <3.15)
 
 # ─── Sparse / Hybrid Retrieval (search.py) ────────────────────────────────────
 rank-bm25              # BM25 keyword search — exact numeric/ticker matching
 
 # ─── Retrieval Evaluation & MLOps (eval/, scripts/) ───────────────────────────
-ragas                  # Retrieval + RAG evaluation metrics
+# ragas                  # Retrieval + RAG evaluation metrics
 mlflow                 # Experiment tracking (J-3) — self-hosted, free
 
 # ─── Serving & UI Layer (api/, demo/) ─────────────────────────────────────────
