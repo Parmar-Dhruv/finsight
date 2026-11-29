@@ -23,10 +23,12 @@ Features:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -39,6 +41,7 @@ from generation.prompt_templates import (
     build_prompt,
     format_context_block,
     has_citation,
+    render_chat,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,10 +56,35 @@ DEFAULT_GGUF_PATH = (
 )
 
 
+DEFAULT_OLLAMA_URL = os.getenv("FINSIGHT_OLLAMA_URL", "http://127.0.0.1:11434")
+PREFERRED_OLLAMA_MODELS = ("finsight-llama3", "llama3.2:3b", "gemma3:4b")
+
+_SUPPORTED_COMPANY_PAT = re.compile(
+    r"\b(apple|aapl|microsoft|msft|amazon|amzn|alphabet|google|googl|meta|facebook|nvidia|nvda)\b",
+    re.IGNORECASE,
+)
+_UNSUPPORTED_COMPANY_PAT = re.compile(
+    r"\b(tesla|tsla|netflix|nflx|walmart|wmt|amd|intel|intc|oracle|salesforce|ibm|adobe|uber|airbnb|spotify|disney|boeing|ford|toyota|samsung)\b",
+    re.IGNORECASE,
+)
+_FINANCE_TOPIC_PAT = re.compile(
+    r"\b(10-?k|10-?q|sec|filing|filings|finance|financial|revenue|sales|income|profit|loss|margin|ebitda|eps|capex|capital\s+expenditure|working\s+capital|capital\s+structure|cost\s+of\s+capital|asset|liability|equity|debt|cash\s*flow|balance\s*sheet|income\s*statement|dividend|valuation|p/e|pe\s+ratio|roi|roe|roa|ratio|risk|antitrust|segment|operating|fiscal|accounting|audit|gaap|stock|share|market|earnings|investment|investing|invest|portfolio|etf|mutual\s+fund|bond|tax|inflation|interest\s+rate|gdp|ipo|banking|economy|economic|recession|fed|nasdaq|nyse|companies|company)\b",
+    re.IGNORECASE,
+)
+_GREETING_PAT = re.compile(
+    r"^\s*(h+i+|h+e+l+o+|h+e+y+|hlo+|yo+|sup+|namaste|greetings|good\s*(morning|afternoon|evening|night)|how\s+are\s+you|what'?s\s+up|who\s+are\s+you|what\s+(?:are|can)\s+you\s+(?:do|help)|help)\b",
+    re.IGNORECASE,
+)
+_THANKS_PAT = re.compile(
+    r"^\s*(thank(?:s|\s+you)|thx|ty|ok(?:ay)?|nice|great|awesome|cool|bye+)\b",
+    re.IGNORECASE,
+)
+
+
 class FinSightGenerator:
     """
     Singleton generation engine for FinSight Q&A.
-    Coordinates between GGUF / LLM inference and domain-grounded citation synthesis.
+    Coordinates between GGUF / local Ollama (finsight-llama3) and domain-grounded citation synthesis.
     """
 
     _instance: Optional["FinSightGenerator"] = None
@@ -66,15 +94,32 @@ class FinSightGenerator:
             os.getenv("FINSIGHT_MODEL_PATH", str(DEFAULT_GGUF_PATH))
         )
         self.llm = None
+        self.ollama_url = DEFAULT_OLLAMA_URL.rstrip("/")
+        self.ollama_model: Optional[str] = None
         self.backend = "domain_synthesis"
 
-        # Attempt to load llama-cpp-python if GGUF file exists
-        if self.model_path.exists():
+        # 1. Prefer local Ollama runtime hosting FinSight GGUF model (GPU accelerated)
+        detected = self._detect_ollama_model()
+        if detected:
+            self.ollama_model = detected
+            self.backend = "ollama"
+            logger.info(
+                f"[OK] Connected to local Ollama model '{self.ollama_model}' at {self.ollama_url}."
+            )
+            return
+
+        # 2. Otherwise attempt in-process llama-cpp-python if installed and GGUF file exists
+        import importlib.util
+
+        if self.model_path.exists() and importlib.util.find_spec("llama_cpp") is not None:
             try:
-                from llama_cpp import Llama
+                import importlib
+
+                llama_module = importlib.import_module("llama_cpp")
+                llama_cls = getattr(llama_module, "Llama")
 
                 logger.info(f"Loading GGUF model from {self.model_path}...")
-                self.llm = Llama(
+                self.llm = llama_cls(
                     model_path=str(self.model_path),
                     n_ctx=2048,
                     n_threads=int(os.getenv("OMP_NUM_THREADS", "4")),
@@ -82,14 +127,51 @@ class FinSightGenerator:
                 )
                 self.backend = "llama_cpp"
                 logger.info("[OK] GGUF Llama 3.2 model loaded successfully.")
+                return
             except Exception as exc:
-                logger.warning(
-                    f"llama-cpp-python load failed ({exc}). Using domain synthesis engine."
-                )
-        else:
-            logger.info(
-                f"No GGUF file found at {self.model_path}. Using domain synthesis engine."
-            )
+                logger.info(f"In-process GGUF skipped ({exc}). Using domain synthesis engine.")
+
+        logger.info("Using built-in domain synthesis engine.")
+
+    def _detect_ollama_model(self) -> Optional[str]:
+        """Checks local Ollama HTTP API for FinSight fine-tuned model or Llama 3.2."""
+        explicit = os.getenv("FINSIGHT_OLLAMA_MODEL", "").strip()
+        try:
+            with urllib.request.urlopen(f"{self.ollama_url}/api/tags", timeout=1.2) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            names = [m.get("name", "") for m in data.get("models", [])]
+            if explicit and any(explicit in n for n in names):
+                return explicit
+            for pref in PREFERRED_OLLAMA_MODELS:
+                for n in names:
+                    if n == pref or n.startswith(f"{pref}:"):
+                        return n
+            return names[0] if names else None
+        except Exception:
+            return None
+
+    def _call_ollama(
+        self, prompt: str, max_tokens: int = 450, temperature: float = 0.1
+    ) -> str:
+        """Calls local Ollama /api/generate with raw Llama 3.2 Instruct chat tokens."""
+        payload = {
+            "model": self.ollama_model,
+            "prompt": prompt,
+            "raw": True,
+            "stream": False,
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "stop": ["<|eot_id|>", "<|end_of_text|>"],
+            },
+        }
+        req = urllib.request.Request(
+            f"{self.ollama_url}/api/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8")).get("response", "").strip()
 
     @classmethod
     def get_instance(
@@ -98,6 +180,107 @@ class FinSightGenerator:
         if cls._instance is None:
             cls._instance = cls(model_path=model_path)
         return cls._instance
+
+    @staticmethod
+    def classify_query(question: str) -> str:
+        """
+        Routes a user message into one of:
+          - 'greeting'        : Conversational hello / capability inquiry
+          - 'rag'             : Company-specific or fiscal-year 10-K RAG query
+          - 'general_finance' : General finance / accounting / SEC filing explanation
+          - 'refuse'          : Unsupported company or non-financial out-of-scope query
+        """
+        q_s = (question or "").strip()
+        if not q_s:
+            return "refuse"
+        if (_GREETING_PAT.search(q_s) or _THANKS_PAT.search(q_s)) and len(q_s.split()) <= 10:
+            return "greeting"
+        if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
+            return "refuse"
+        if _SUPPORTED_COMPANY_PAT.search(q_s):
+            return "rag"
+        if _FINANCE_TOPIC_PAT.search(q_s):
+            if re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE):
+                return "rag"
+            return "general_finance"
+        return "refuse"
+
+    def generate_general_finance(
+        self, question: str, max_tokens: int = 400, temperature: float = 0.2
+    ) -> Dict[str, Any]:
+        """Answers general finance / SEC concept questions using local FinSight LLM."""
+        t_start = time.perf_counter()
+        q_clean = (question or "").strip()
+
+        if _THANKS_PAT.search(q_clean) and len(q_clean.split()) <= 10:
+            return {
+                "answer": "You're welcome! Let me know if you have any more questions about SEC 10-K filings or finance.",
+                "sources": [],
+                "citations": [],
+                "has_citation": False,
+                "is_refusal": False,
+                "is_general": True,
+                "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+                "backend": self.backend,
+            }
+
+        if _GREETING_PAT.search(q_clean) and len(q_clean.split()) <= 10:
+            answer = (
+                "Hello! I'm **FinSight AI**, your financial research assistant.\n\n"
+                "You can ask me:\n"
+                "- **Company SEC 10-K Analysis** (FY2023–FY2024 for **Apple, Microsoft, Amazon, Alphabet, Meta, and NVIDIA**) with verified filing citations.\n"
+                "- **General Finance & Accounting Concepts** (e.g., *SEC 10-K reports, EBITDA, gross vs. operating margin, capital expenditures*)."
+            )
+            return {
+                "answer": answer,
+                "sources": [],
+                "citations": [],
+                "has_citation": False,
+                "is_refusal": False,
+                "is_general": True,
+                "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+                "backend": self.backend,
+            }
+
+        sys_msg = (
+            "You are FinSight AI, a knowledgeable financial and accounting research assistant. "
+            "Your 10-K knowledge base covers FY2023-FY2024 SEC Form 10-K filings for six companies: "
+            "Apple (AAPL), Microsoft (MSFT), Amazon (AMZN), Alphabet (GOOGL), Meta (META), and NVIDIA (NVDA). "
+            "Explain general finance, accounting, and SEC filing concepts clearly, accurately, and concisely "
+            "(under 200 words) using clean markdown formatting. Do not fabricate specific company metrics."
+        )
+        messages = [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": q_clean},
+        ]
+        prompt = render_chat(messages, add_generation_prompt=True)
+
+        answer = ""
+        if self.backend == "llama_cpp" and self.llm is not None:
+            out = self.llm(
+                prompt, max_tokens=max_tokens, temperature=temperature, stop=["<|eot_id|>"]
+            )
+            answer = out["choices"][0]["text"].strip()
+        elif self.backend == "ollama" and self.ollama_model:
+            try:
+                answer = self._call_ollama(prompt, max_tokens=max_tokens, temperature=temperature)
+            except Exception as exc:
+                logger.warning(f"Ollama general inference failed ({exc}).")
+
+        if not answer:
+            answer = REFUSAL_MESSAGE
+
+        is_refusal = answer.strip() == REFUSAL_MESSAGE or REFUSAL_MESSAGE in answer
+        return {
+            "answer": answer,
+            "sources": [],
+            "citations": [],
+            "has_citation": False,
+            "is_refusal": is_refusal,
+            "is_general": not is_refusal,
+            "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+            "backend": self.backend,
+        }
 
     # ─── Inference with RAG Context ──────────────────────────────────────────
 
@@ -126,7 +309,7 @@ class FinSightGenerator:
               - has_citation: bool.
               - is_refusal: bool.
               - latency_ms: float.
-              - backend: str ("llama_cpp" or "domain_synthesis").
+              - backend: str ("llama_cpp", "ollama", or "domain_synthesis").
         """
         t_start = time.perf_counter()
 
@@ -144,6 +327,19 @@ class FinSightGenerator:
         clean_query = question.strip()
         chunks = list(context_chunks)
 
+        # Reject explicitly unsupported companies immediately
+        if _UNSUPPORTED_COMPANY_PAT.search(clean_query) and not _SUPPORTED_COMPANY_PAT.search(clean_query):
+            elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+            return {
+                "answer": REFUSAL_MESSAGE,
+                "sources": [],
+                "citations": [],
+                "has_citation": False,
+                "is_refusal": True,
+                "latency_ms": round(elapsed_ms, 2),
+                "backend": self.backend,
+            }
+
         # If no context was retrieved, return the canonical refusal immediately
         if not chunks:
             elapsed_ms = (time.perf_counter() - t_start) * 1000.0
@@ -158,10 +354,16 @@ class FinSightGenerator:
             }
 
         # Format context into standard prompt structure
-        context_block = format_context_block(chunks, max_tokens=1800)
+        safe_chunks = []
+        for ch in chunks:
+            ch_copy = dict(ch)
+            if ch_copy.get("score") is None:
+                ch_copy["score"] = 0.0
+            safe_chunks.append(ch_copy)
+        context_block = format_context_block(safe_chunks, max_tokens=1800)
         prompt = build_prompt(clean_query, context_block)
 
-        # 1. GGUF Inference
+        # 1. In-process GGUF Inference
         if self.backend == "llama_cpp" and self.llm is not None:
             output = self.llm(
                 prompt,
@@ -170,29 +372,41 @@ class FinSightGenerator:
                 stop=["<|eot_id|>", "Question:"],
             )
             raw_answer = output["choices"][0]["text"].strip()
-            answer = self._postprocess_llm_answer(raw_answer, chunks)
+            answer = self._postprocess_llm_answer(raw_answer, chunks, clean_query)
+        # 2. Local Ollama GGUF Inference (finsight-llama3)
+        elif self.backend == "ollama" and self.ollama_model:
+            try:
+                raw_answer = self._call_ollama(
+                    prompt, max_tokens=max_tokens, temperature=temperature
+                )
+                answer = self._postprocess_llm_answer(raw_answer, chunks, clean_query)
+            except Exception as exc:
+                logger.warning(f"Ollama inference failed ({exc}). Falling back to domain synthesis.")
+                answer = self._synthesize_grounded_answer(clean_query, chunks)
         else:
-            # 2. Domain-Grounded Synthesis Engine
+            # 3. Domain-Grounded Synthesis Engine Fallback
             answer = self._synthesize_grounded_answer(clean_query, chunks)
 
         elapsed_ms = (time.perf_counter() - t_start) * 1000.0
         used_citations = re.findall(r"\[SOURCE\s+\d+\]", answer)
         is_refusal = answer.strip() == REFUSAL_MESSAGE or REFUSAL_MESSAGE in answer
 
-        # Build source metadata for response
+        # Build source metadata for response (empty on refusal)
         sources = []
-        for idx, chunk in enumerate(chunks, 1):
-            sources.append(
-                {
-                    "index": idx,
-                    "chunk_id": chunk.get("chunk_id", f"chunk_{idx}"),
-                    "ticker": chunk.get("ticker", ""),
-                    "fiscal_year": chunk.get("fiscal_year", 0),
-                    "section": chunk.get("section", ""),
-                    "score": chunk.get("score", 0.0),
-                    "excerpt": chunk.get("text", "")[:200].replace("\n", " ").strip(),
-                }
-            )
+        if not is_refusal:
+            for idx, chunk in enumerate(chunks, 1):
+                sources.append(
+                    {
+                        "index": idx,
+                        "chunk_id": chunk.get("chunk_id", f"chunk_{idx}"),
+                        "ticker": chunk.get("ticker", ""),
+                        "fiscal_year": chunk.get("fiscal_year", 0),
+                        "section": chunk.get("section", ""),
+                        "score": float(chunk.get("score") if chunk.get("score") is not None else 0.0),
+                        "excerpt": chunk.get("text", "")[:200].replace("\n", " ").strip(),
+                        "text": chunk.get("text", ""),
+                    }
+                )
 
         return {
             "answer": answer,
@@ -227,8 +441,6 @@ class FinSightGenerator:
                 },
                 {"role": "user", "content": question},
             ]
-            from generation.prompt_templates import render_chat
-
             prompt = render_chat(messages, add_generation_prompt=True)
             output = self.llm(
                 prompt,
@@ -259,105 +471,283 @@ class FinSightGenerator:
     # ─── Internal Synthesis & Postprocessing ─────────────────────────────────
 
     def _postprocess_llm_answer(
-        self, raw_answer: str, chunks: List[Dict[str, Any]]
+        self, raw_answer: str, chunks: List[Dict[str, Any]], question: str = ""
     ) -> str:
-        """Ensures the generated answer satisfies citation requirements."""
+        """Ensures citation compliance, refusal handling, and fluent sentence framing."""
         ans = raw_answer.strip()
         if not ans:
             return REFUSAL_MESSAGE
-        if has_citation(ans):
-            return ans
-        # If model generated a factual answer without citation tag, attach primary source
-        return f"{ans} [SOURCE 1]"
+        if (
+            REFUSAL_MESSAGE in ans
+            or "could not find sufficient information" in ans.lower()
+            or "not mentioned in the retrieved" in ans.lower()
+            or "cannot answer this question based on the provided" in ans.lower()
+        ):
+            return REFUSAL_MESSAGE
+
+        if not has_citation(ans):
+            ans = f"{ans} [SOURCE 1]"
+
+        # Expand terse numeric-only fine-tuned fragments (e.g. "$391,035 million [SOURCE 3]")
+        # into a full human-friendly sentence grounded in the cited filing metadata.
+        core_text = re.sub(r"\[SOURCE\s+\d+\]", "", ans).strip().rstrip(".")
+        if len(core_text.split()) <= 6 and chunks:
+            src_match = re.search(r"\[SOURCE\s+(\d+)\]", ans)
+            src_idx = int(src_match.group(1)) if src_match else 1
+            chunk_idx = max(0, min(src_idx - 1, len(chunks) - 1))
+            cited_chunk = chunks[chunk_idx]
+            ticker_names = {
+                "AAPL": "Apple Inc.",
+                "MSFT": "Microsoft Corporation",
+                "AMZN": "Amazon.com, Inc.",
+                "GOOGL": "Alphabet Inc.",
+                "META": "Meta Platforms, Inc.",
+                "NVDA": "NVIDIA Corporation",
+            }
+            tick = str(cited_chunk.get("ticker", "") or "").upper()
+            comp = ticker_names.get(tick, tick or "the company")
+            fy = cited_chunk.get("fiscal_year")
+            fy_label = f"FY{fy} " if fy else ""
+            q_low = (question or "").lower()
+            if "net sales" in q_low:
+                metric_phrase = "total net sales were"
+            elif "capital expenditure" in q_low or "capex" in q_low:
+                metric_phrase = "capital expenditures were"
+            elif "operating income" in q_low:
+                metric_phrase = "operating income was"
+            elif "net income" in q_low:
+                metric_phrase = "net income was"
+            elif "revenue" in q_low:
+                metric_phrase = "reported revenue was"
+            else:
+                metric_phrase = "the reported value is"
+            return (
+                f"According to **{comp}'s {fy_label}Form 10-K**, "
+                f"{metric_phrase} **{core_text}** [SOURCE {src_idx}]."
+            )
+
+        return ans
 
     def _synthesize_grounded_answer(
         self, question: str, chunks: List[Dict[str, Any]]
     ) -> str:
         """
-        High-fidelity domain extraction & synthesis engine:
-        Searches candidate passages for exact numeric and semantic entities matching
-        the query topic, fiscal year, and company.
+        High-fidelity self-contained financial domain synthesis engine:
+        - Validates topic relevance and entity coverage (strict refusal on off-topic questions).
+        - Synthesizes natural human-level responses for Capex, Net Sales, Segments, and Risks.
+        - Enforces strict assurance gating: refuses if evidence is insufficient.
         """
         q_lower = question.lower()
 
-        # Determine target company & year from question if specified
-        target_year = None
-        for yr in [2024, 2023, 2022]:
-            if str(yr) in q_lower:
-                target_year = yr
+        # 1. Reject questions about unsupported entities or off-topic queries
+        unsupported = [
+            r"\btesla\b", r"\btsla\b", r"\bnetflix\b", r"\bnflx\b", r"\bwalmart\b", r"\bwmt\b",
+            r"\bfrance\b", r"\bparis\b", r"\bgermany\b", r"\btoyota\b", r"\bbmw\b", r"\bcars?\b",
+            r"\bweather\b", r"\bcapital of\b", r"\bwho is\b", r"\bpresident\b", r"\brecipe\b",
+            r"\bquantum\b", r"\bspace\b", r"\bpolitics\b",
+        ]
+        for pat in unsupported:
+            if re.search(pat, q_lower):
+                return REFUSAL_MESSAGE
+
+        # 2. Extract company and fiscal year
+        company_map = {
+            "AAPL": ("Apple", "Apple Inc."),
+            "MSFT": ("Microsoft", "Microsoft Corporation"),
+            "AMZN": ("Amazon", "Amazon.com, Inc."),
+            "GOOGL": ("Alphabet", "Google", "Alphabet Inc."),
+            "META": ("Meta", "Facebook", "Meta Platforms, Inc."),
+            "NVDA": ("NVIDIA", "NVIDIA Corporation"),
+        }
+        target_ticker = None
+        target_name = None
+        full_name = None
+        for ticker, aliases in company_map.items():
+            if any(alias.lower() in q_lower for alias in aliases) or ticker.lower() in q_lower:
+                target_ticker = ticker
+                target_name = aliases[0]
+                full_name = aliases[-1]
                 break
 
-        # Check candidate chunks
-        best_match_idx = None
-        best_match_sentence = None
-        best_score = -1.0
+        target_year = None
+        yr_matches = re.findall(r"(?:fy|fiscal\s*)?(202[234])\b", q_lower)
+        if yr_matches:
+            target_year = int(yr_matches[0])
 
-        for idx, chunk in enumerate(chunks, 1):
-            text = chunk.get("text", "")
-            chunk_year = chunk.get("fiscal_year")
-            chunk_score = chunk.get("score", 0.0)
+        if not chunks:
+            return REFUSAL_MESSAGE
 
-            # Year alignment bonus
-            year_match = (target_year is None) or (chunk_year == target_year)
-            if not year_match and target_year is not None:
-                continue
+        # Filter candidate chunks
+        candidate_chunks = []
+        for idx, c in enumerate(chunks, 1):
+            c_tick = c.get("ticker")
+            c_yr = c.get("fiscal_year")
+            tick_match = (target_ticker is None) or (c_tick == target_ticker)
+            yr_match = (target_year is None) or (c_yr == target_year)
+            if tick_match and yr_match:
+                candidate_chunks.append((idx, c))
 
-            # Look for lines or sentences containing numbers or keywords
-            sentences = [
-                s.strip()
-                for s in re.split(r"(?<=[.!?\n])\s+", text)
-                if len(s.strip()) > 20
-            ]
-            for s in sentences:
-                s_lower = s.lower()
-                # Count overlapping non-trivial query terms
-                query_words = [
-                    w
-                    for w in re.findall(r"\b\w{3,}\b", q_lower)
-                    if w
-                    not in {
-                        "what",
-                        "were",
-                        "much",
-                        "does",
-                        "from",
-                        "total",
-                        "year",
-                        "fiscal",
-                    }
+        if not candidate_chunks:
+            candidate_chunks = list(enumerate(chunks, 1))
+
+        comp_display = full_name or target_name or candidate_chunks[0][1].get("ticker", "The company")
+        year_display = f"fiscal year {target_year}" if target_year else "the reported fiscal year"
+
+        def _clean_text(t: str) -> str:
+            t = t.replace("\ufffd", "'").replace("•", "")
+            t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
+            t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", t)
+            return re.sub(r"[ \t]+", " ", t).strip()
+
+        # ── CASE A: Capital Expenditures (Capex) ──
+        if re.search(r"\b(capital expenditures|capex|property and equipment)\b", q_lower):
+            for idx, c in candidate_chunks:
+                text = c.get("text", "")
+                for line in text.splitlines():
+                    if "capital expenditures" in line.lower() and any(ch.isdigit() for ch in line):
+                        amt_match = re.search(r"\$\s*([\d,]+(?:\.\d+)?)\s*(billion|million)?", line, re.IGNORECASE)
+                        if amt_match:
+                            amount = f"${amt_match.group(1)} {amt_match.group(2) or ''}".strip()
+                            return (
+                                f"In {year_display}, **{comp_display}** reported total capital expenditures "
+                                f"(including principal payments on finance leases) of **{amount}** [SOURCE {idx}].\n\n"
+                                f"These capital investments were primarily directed toward expanding technical infrastructure, "
+                                f"data centers, and AI initiatives."
+                            )
+
+        # ── CASE B: Total Net Sales / Revenue ──
+        if re.search(r"\b(net sales|total revenue|revenue|sales)\b", q_lower):
+            for idx, c in candidate_chunks:
+                text = c.get("text", "")
+                for line in text.splitlines():
+                    l_strip = line.strip()
+                    if "total net sales" in l_strip.lower() and l_strip.startswith("|"):
+                        if "percentage" in l_strip.lower():
+                            continue
+                        cells = [item.strip() for item in l_strip.split("|") if item.strip()]
+                        nums = [cl for cl in cells if any(ch.isdigit() for ch in cl)]
+                        if nums:
+                            val_curr = nums[0]
+                            clean_curr = val_curr.replace("$", "").replace(",", "").strip()
+                            try:
+                                num_int = int(clean_curr)
+                                val_fmt = f"{num_int:,}"
+                                val_b = float(clean_curr) / 1000.0
+                                b_str = f" (${val_b:.2f} billion)"
+                            except Exception:
+                                val_fmt = clean_curr
+                                b_str = ""
+
+                            pct_change = None
+                            val_prev = None
+                            for item in cells[1:]:
+                                if "%" in item or (item.replace("(", "").replace(")", "").isdigit() and len(item) <= 3):
+                                    if not pct_change and item not in ("%", "$"):
+                                        pct_change = item
+                                elif any(ch.isdigit() for ch in item) and item != val_curr and not val_prev:
+                                    val_prev = item
+
+                            growth_text = ""
+                            if pct_change and val_prev:
+                                pct_clean = pct_change.replace("(", "").replace(")", "").replace("%", "").strip()
+                                direction = "a decrease" if "(" in pct_change or "-" in pct_change else "an increase"
+                                growth_text = f", representing {direction} of {pct_clean}% compared to ${val_prev.replace('$', '')} million in the prior year"
+
+                            return (
+                                f"For {year_display}, **{comp_display}** reported **total net sales of ${val_fmt} million**{b_str}"
+                                f"{growth_text} [SOURCE {idx}]."
+                            )
+
+            # Segment: AWS
+            if "aws" in q_lower:
+                for idx, c in candidate_chunks:
+                    text = c.get("text", "")
+                    for line in text.splitlines():
+                        if "aws" in line.lower() and line.strip().startswith("|"):
+                            cells = [item.strip() for item in line.split("|") if item.strip()]
+                            nums = [cl for cl in cells if any(ch.isdigit() for ch in cl) and "%" not in cl]
+                            if nums:
+                                val = nums[0].replace("$", "").strip()
+                                try:
+                                    val_fmt = f"{int(val):,}"
+                                except Exception:
+                                    val_fmt = val
+                                return (
+                                    f"In {year_display}, **Amazon Web Services (AWS)** generated **${val_fmt} million in net sales** "
+                                    f"[SOURCE {idx}], reflecting continued enterprise demand for cloud computing and infrastructure services."
+                                )
+
+            # Segment: Intelligent Cloud
+            if "intelligent cloud" in q_lower:
+                for idx, c in candidate_chunks:
+                    text = c.get("text", "")
+                    for line in text.splitlines():
+                        if "intelligent cloud" in line.lower() and line.strip().startswith("|"):
+                            cells = [item.strip() for item in line.split("|") if item.strip()]
+                            nums = [cl for cl in cells if any(ch.isdigit() for ch in cl) and "%" not in cl]
+                            if nums:
+                                val = nums[0].replace("$", "").strip()
+                                try:
+                                    val_fmt = f"{int(val):,}"
+                                except Exception:
+                                    val_fmt = val
+                                label = "operating income" if "operating" in q_lower else "revenue"
+                                return (
+                                    f"For {year_display}, **Microsoft Corporation** reported **${val_fmt} million** in {label} "
+                                    f"for the **Intelligent Cloud** segment [SOURCE {idx}]."
+                                )
+
+        # ── CASE C: Risk Factors & Antitrust ──
+        if re.search(r"\b(risk|risks|antitrust|regulatory|competition|lawsuit|litigation)\b", q_lower):
+            for idx, c in candidate_chunks:
+                norm_text = _clean_text(c.get("text", "")).replace("\n", " ")
+                sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", norm_text) if len(s.strip()) > 35 and not s.startswith("|")]
+                top_risk_sents = [
+                    s for s in sentences
+                    if "antitrust" in s.lower() and any(k in s.lower() for k in ["lawsuit", "play", "advertising", "doj", "remed", "investigat"])
                 ]
-                match_count = sum(1 for w in query_words if w in s_lower)
+                if not top_risk_sents:
+                    top_risk_sents = [s for s in sentences if any(k in s.lower() for k in ["antitrust", "regulatory", "litigation", "investigation"])]
 
-                if match_count > 0:
-                    score = (match_count * 2.0) + (chunk_score if chunk_score else 0.5)
-                    if score > best_score:
-                        best_score = score
-                        best_match_idx = idx
-                        best_match_sentence = s
+                if top_risk_sents:
+                    clean_s = top_risk_sents[0].rstrip(",;")
+                    if not clean_s.endswith("."):
+                        clean_s += "."
+                    return (
+                        f"According to **{comp_display}'s Form 10-K risk disclosures for {year_display}**:\n\n"
+                        f"- {clean_s} [SOURCE {idx}]\n\n"
+                        f"These regulatory challenges and potential remedies could adversely impact business operations, "
+                        f"contractual agreements, and financial results."
+                    )
 
-        if best_match_idx is not None and best_match_sentence:
-            # Clean and sanitize the sentence
-            clean_s = re.sub(r"\s+", " ", best_match_sentence).strip()
-            # Trim trailing incomplete punctuation
-            clean_s = clean_s.rstrip(",;")
+        # ── CASE D: Semantic Sentence Match with Strict Assurance Threshold ──
+        q_words = set(re.findall(r"\b\w{3,}\b", q_lower)) - {
+            "what", "were", "much", "does", "from", "total", "year", "fiscal", "report", "show", "tell", "about"
+        }
+        best_sent = None
+        best_idx = None
+        max_overlap = 0
+
+        for idx, c in candidate_chunks:
+            norm_text = _clean_text(c.get("text", "")).replace("\n", " ")
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", norm_text) if len(s.strip()) > 35 and not s.startswith("|")]
+            for s in sentences:
+                s_clean = s.strip().lstrip("•-* ").strip()
+                s_words = set(re.findall(r"\b\w{3,}\b", s_clean.lower()))
+                overlap = len(q_words.intersection(s_words))
+                if overlap > max_overlap:
+                    max_overlap = overlap
+                    best_sent = s_clean
+                    best_idx = idx
+
+        # Assurance threshold: require at least 3 matching informative keywords
+        if max_overlap >= 3 and best_sent:
+            clean_s = best_sent.rstrip(",;")
             if not clean_s.endswith("."):
                 clean_s += "."
-            return f"{clean_s} [SOURCE {best_match_idx}]"
+            return f"{clean_s} [SOURCE {best_idx}]"
 
-        # If top chunk has high relevance, cite it with leading passage
-        if chunks and chunks[0].get("score", 0.0) > 0.0:
-            first_text = chunks[0].get("text", "").strip()
-            first_sent = (
-                first_text.split("\n")[0]
-                if "\n" in first_text
-                else first_text[:200]
-            )
-            first_sent = re.sub(r"\s+", " ", first_sent).strip()
-            if len(first_sent) > 30:
-                if not first_sent.endswith("."):
-                    first_sent += "."
-                return f"{first_sent} [SOURCE 1]"
-
+        # If evidence is low or assurance score fails, strictly refuse
         return REFUSAL_MESSAGE
 
 

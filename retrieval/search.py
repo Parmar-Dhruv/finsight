@@ -240,7 +240,8 @@ def format_context_for_prompt(
         if total_tokens + chunk_tokens > max_tokens and passages:
             break
 
-        meta = f"[SOURCE {idx} | {c.get('ticker')} FY{c.get('fiscal_year')} {c.get('section')} | Score: {c.get('score'):.4f}]"
+        score_val = float(c.get("score") if c.get("score") is not None else 0.0)
+        meta = f"[SOURCE {idx} | {c.get('ticker')} FY{c.get('fiscal_year')} {c.get('section')} | Score: {score_val:.4f}]"
         body = c.get("text", "").strip()
         passages.append(f"{meta}\n{body}\n")
         total_tokens += chunk_tokens
