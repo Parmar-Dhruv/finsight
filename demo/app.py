@@ -655,23 +655,35 @@ def _render_auth(store: AuthChatStore) -> None:
             visibility: hidden !important;
         }}
 
-        /* Full-bleed split viewport */
+        /* Full-bleed unscrollable split viewport */
+        html, body,
         [data-testid="stAppViewContainer"],
+        section[data-testid="stMain"],
         .stApp {{
             background: #10131c !important;
+            height: 100vh !important;
+            max-height: 100vh !important;
+            overflow: hidden !important;
         }}
         .block-container {{
             max-width: 100% !important;
+            height: 100vh !important;
             padding: 0 !important;
             margin: 0 !important;
+            overflow: hidden !important;
         }}
         section[data-testid="stMain"] > div {{
             padding: 0 !important;
+            height: 100vh !important;
+            overflow: hidden !important;
         }}
 
         /* Left hero panel with financial grid & radial glow */
         .st-key-auth_left {{
+            height: 100vh !important;
             min-height: 100vh !important;
+            max-height: 100vh !important;
+            overflow: hidden !important;
             background-color: #0b0e15 !important;
             background-image:
                 radial-gradient(ellipse 72% 60% at 88% 45%, rgba(56, 189, 248, 0.16) 0%, rgba(79, 70, 229, 0.09) 42%, transparent 72%),
@@ -682,18 +694,21 @@ def _render_auth(store: AuthChatStore) -> None:
             display: flex !important;
             flex-direction: column !important;
             justify-content: center !important;
-            padding: 3rem 3.5rem 3rem 9% !important;
+            padding: 2rem 3.5rem 2rem 9% !important;
         }}
 
         /* Right auth panel */
         .st-key-auth_right {{
+            height: 100vh !important;
             min-height: 100vh !important;
+            max-height: 100vh !important;
+            overflow: hidden !important;
             background: #10131c !important;
             display: flex !important;
             flex-direction: column !important;
             justify-content: center !important;
             align-items: center !important;
-            padding: 2.25rem 1.75rem !important;
+            padding: 1rem 1.5rem !important;
         }}
 
         /* Auth card container */
@@ -702,7 +717,10 @@ def _render_auth(store: AuthChatStore) -> None:
             border: 1px solid rgba(255, 255, 255, 0.09) !important;
             border-radius: 16px !important;
             box-shadow: 0 22px 55px rgba(0, 0, 0, 0.55) !important;
-            padding: 1.5rem 1.45rem 1.4rem 1.45rem !important;
+            padding: 1.05rem 1.25rem 1rem 1.25rem !important;
+        }}
+        .st-key-auth_card [data-testid="stVerticalBlock"] {{
+            gap: 0.45rem !important;
         }}
 
         /* Pill toggle track [ Sign In | Create Account ] */
@@ -748,8 +766,8 @@ def _render_auth(store: AuthChatStore) -> None:
             color: #f1f5f9 !important;
             border: 1px solid rgba(255, 255, 255, 0.12) !important;
             border-radius: 8px !important;
-            padding: 0.62rem 0.85rem !important;
-            font-size: 0.9rem !important;
+            padding: 0.48rem 0.78rem !important;
+            font-size: 0.88rem !important;
         }}
         .st-key-auth_card .stTextInput input::placeholder {{
             color: #5b6478 !important;
@@ -760,8 +778,9 @@ def _render_auth(store: AuthChatStore) -> None:
         }}
         .st-key-auth_card .stTextInput label {{
             color: #a1abbf !important;
-            font-size: 0.82rem !important;
+            font-size: 0.8rem !important;
             font-weight: 500 !important;
+            margin-bottom: 0.15rem !important;
         }}
 
         /* Continue / Create Account primary CTA */
@@ -770,12 +789,12 @@ def _render_auth(store: AuthChatStore) -> None:
             color: #ffffff !important;
             border: none !important;
             border-radius: 8px !important;
-            padding: 0.62rem 1rem !important;
+            padding: 0.52rem 1rem !important;
             font-weight: 600 !important;
-            font-size: 0.92rem !important;
+            font-size: 0.9rem !important;
             box-shadow: 0 4px 14px rgba(82, 88, 246, 0.35) !important;
             transition: all 0.2s ease !important;
-            margin-top: 0.25rem !important;
+            margin-top: 0.15rem !important;
         }}
         .st-key-auth_card div[data-testid="stFormSubmitButton"] > button:hover {{
             background: #6369ff !important;
@@ -789,9 +808,9 @@ def _render_auth(store: AuthChatStore) -> None:
             color: #e2e8f0 !important;
             border: 1px solid rgba(255, 255, 255, 0.14) !important;
             border-radius: 8px !important;
-            padding: 0.58rem 1rem !important;
+            padding: 0.5rem 1rem !important;
             font-weight: 500 !important;
-            font-size: 0.88rem !important;
+            font-size: 0.86rem !important;
             transition: all 0.2s ease !important;
         }}
         .st-key-auth_card div[data-testid="stButton"] > button[kind="secondary"]:hover {{
@@ -802,15 +821,29 @@ def _render_auth(store: AuthChatStore) -> None:
 
         /* Responsive stacking on narrow viewports */
         @media (max-width: 900px) {{
+            html, body,
+            [data-testid="stAppViewContainer"],
+            section[data-testid="stMain"],
+            .stApp,
+            .block-container,
+            section[data-testid="stMain"] > div {{
+                height: auto !important;
+                max-height: none !important;
+                overflow-y: auto !important;
+            }}
             .st-key-auth_left {{
+                height: auto !important;
                 min-height: auto !important;
-                padding: 2.5rem 1.5rem !important;
+                max-height: none !important;
+                padding: 2rem 1.5rem !important;
                 border-right: none !important;
                 border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
             }}
             .st-key-auth_right {{
+                height: auto !important;
                 min-height: auto !important;
-                padding: 2rem 1rem 3rem 1rem !important;
+                max-height: none !important;
+                padding: 1.75rem 1rem 2.5rem 1rem !important;
             }}
         }}
         </style>
@@ -865,17 +898,17 @@ def _render_auth(store: AuthChatStore) -> None:
             vertical_alignment="center",
         ):
             center_icon = _logo_img_html(
-                52,
-                "margin: 0 auto 14px auto; box-shadow: 0 8px 26px rgba(82, 88, 246, 0.35);",
+                44,
+                "margin: 0 auto 10px auto; box-shadow: 0 8px 24px rgba(82, 88, 246, 0.35);",
             )
             st.markdown(
                 f"""
-                <div style="text-align: center; margin-bottom: 1.35rem;">
+                <div style="text-align: center; margin-bottom: 0.9rem;">
                     {center_icon}
-                    <h2 style="font-size: 1.78rem; font-weight: 700; color: #f8fafc; margin: 0 0 4px 0; letter-spacing: -0.025em;">
+                    <h2 style="font-size: 1.58rem; font-weight: 700; color: #f8fafc; margin: 0 0 2px 0; letter-spacing: -0.025em;">
                         FinSight AI
                     </h2>
-                    <p style="color: #8e98ab; font-size: 0.88rem; margin: 0;">
+                    <p style="color: #8e98ab; font-size: 0.84rem; margin: 0;">
                         AI-powered SEC 10-K financial research assistant
                     </p>
                 </div>
@@ -911,11 +944,11 @@ def _render_auth(store: AuthChatStore) -> None:
                 if is_login:
                     st.markdown(
                         """
-                        <div style="text-align: center; margin: 0.65rem 0 0.85rem 0;">
-                            <h3 style="font-size: 1.18rem; font-weight: 600; color: #f8fafc; margin: 0 0 3px 0;">
+                        <div style="text-align: center; margin: 0.35rem 0 0.55rem 0;">
+                            <h3 style="font-size: 1.12rem; font-weight: 600; color: #f8fafc; margin: 0 0 2px 0;">
                                 Welcome back
                             </h3>
-                            <p style="color: #7d8699; font-size: 0.8rem; margin: 0;">
+                            <p style="color: #7d8699; font-size: 0.78rem; margin: 0;">
                                 Enter your credentials to continue
                             </p>
                         </div>
@@ -942,9 +975,9 @@ def _render_auth(store: AuthChatStore) -> None:
 
                     st.markdown(
                         """
-                        <div style="display: flex; align-items: center; text-align: center; margin: 0.85rem 0 0.85rem 0;">
+                        <div style="display: flex; align-items: center; text-align: center; margin: 0.45rem 0;">
                             <div style="flex-grow: 1; height: 1px; background: rgba(255, 255, 255, 0.08);"></div>
-                            <span style="padding: 0 10px; color: #64748b; font-size: 0.78rem;">or</span>
+                            <span style="padding: 0 10px; color: #64748b; font-size: 0.76rem;">or</span>
                             <div style="flex-grow: 1; height: 1px; background: rgba(255, 255, 255, 0.08);"></div>
                         </div>
                         """,
