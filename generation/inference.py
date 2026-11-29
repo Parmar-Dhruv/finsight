@@ -39,6 +39,7 @@ from generation.prompt_templates import (
     REFUSAL_MESSAGE,
     SYSTEM_PROMPT,
     build_prompt,
+    build_prompt_with_history,
     format_context_block,
     has_citation,
     render_chat,
@@ -68,7 +69,19 @@ _UNSUPPORTED_COMPANY_PAT = re.compile(
     re.IGNORECASE,
 )
 _FINANCE_TOPIC_PAT = re.compile(
-    r"\b(10-?k|10-?q|sec|filing|filings|finance|financial|revenue|sales|income|profit|loss|margin|ebitda|eps|capex|capital\s+expenditure|working\s+capital|capital\s+structure|cost\s+of\s+capital|asset|liability|equity|debt|cash\s*flow|balance\s*sheet|income\s*statement|dividend|valuation|p/e|pe\s+ratio|roi|roe|roa|ratio|risk|antitrust|segment|operating|fiscal|accounting|audit|gaap|stock|share|market|earnings|investment|investing|invest|portfolio|etf|mutual\s+fund|bond|tax|inflation|interest\s+rate|gdp|ipo|banking|economy|economic|recession|fed|nasdaq|nyse|companies|company)\b",
+    r"\b(10-?k|10-?q|sec|filings?|finance|financials?|revenues?|sales|income|profits?|loss(?:es)?|margins?|ebitda|eps|capex|capital\s+expenditures?|working\s+capital|capital\s+structure|cost\s+of\s+capital|assets?|liabilit(?:y|ies)|equity|debts?|cash\s*flow|cash|balance\s*sheet|income\s*statement|dividends?|valuation|p/e|pe\s+ratio|roi|roe|roa|ratios?|risks?|antitrust|segments?|operating|expenses?|costs?|fiscal|accounting|audit|gaap|stocks?|shares?|repurchases?|buybacks?|r&d|research\s+and\s+development|growth|market|earnings|investment|investing|invest|portfolio|etf|mutual\s+fund|bonds?|tax(?:es)?|inflation|interest\s+rates?|gdp|ipo|banking|economy|economic|recession|fed|nasdaq|nyse|compan(?:y|ies))\b",
+    re.IGNORECASE,
+)
+_META_EXPLAIN_PAT = re.compile(
+    r"\b(explain\s+(?:that|this|it)|simpler?\s+(?:terms?|words?)|plain\s+english|what\s+does\s+(?:that|this|it)\s+mean|break\s+(?:that|this|it)\s+down|summarize\s+(?:that|this|it)|elaborate|rephrase|for\s+a\s+beginner|in\s+detail\s+(?:what|why)\s+that)\b",
+    re.IGNORECASE,
+)
+_CONCEPTUAL_DEF_PAT = re.compile(
+    r"^\s*(what\s+(?:is|are)\s+(?:a|an|the)?\s*\w+|define\s+|how\s+(?:do\s+you|to)\s+calculate\b|difference\s+between\b|explain\s+(?:the\s+)?(?:concept|meaning|term)\b)",
+    re.IGNORECASE,
+)
+_PRONOUN_OR_FOLLOWUP_PAT = re.compile(
+    r"\b(it|its|they|their|them|that|this|those|these|same|previous|above|instead|not\s+(?:value|dollars?|amount)|talking\s+about|meant)\b|^\s*(what\s+about|how\s+about|and\b|also\b|compare\b|why\b|how\s+(?:many|much)\b)",
     re.IGNORECASE,
 )
 _GREETING_PAT = re.compile(
@@ -162,6 +175,7 @@ class FinSightGenerator:
             "options": {
                 "temperature": temperature,
                 "num_predict": max_tokens,
+                "num_ctx": 4096,
                 "stop": ["<|eot_id|>", "<|end_of_text|>"],
             },
         }
@@ -182,7 +196,7 @@ class FinSightGenerator:
         return cls._instance
 
     @staticmethod
-    def classify_query(question: str) -> str:
+    def classify_query(question: str, chat_history: Sequence[Dict[str, str]] = ()) -> str:
         """
         Routes a user message into one of:
           - 'greeting'        : Conversational hello / capability inquiry
@@ -197,18 +211,191 @@ class FinSightGenerator:
             return "greeting"
         if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
             return "refuse"
+
+        # ── Meta-explanation / simplification of a previous answer ──
+        if chat_history and _META_EXPLAIN_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
+            has_prior_assistant = any(
+                t.get("role") == "assistant" and t.get("content") for t in chat_history[-6:]
+            )
+            if has_prior_assistant:
+                return "general_finance"
+
         if _SUPPORTED_COMPANY_PAT.search(q_s):
             return "rag"
+
+        # ── Pure self-contained conceptual finance question ──
+        if (
+            _CONCEPTUAL_DEF_PAT.search(q_s)
+            and _FINANCE_TOPIC_PAT.search(q_s)
+            and not _PRONOUN_OR_FOLLOWUP_PAT.search(q_s)
+            and not re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE)
+        ):
+            return "general_finance"
+
+        # ── Active company conversation follow-up detection ──
+        recent_user_text = " ".join(
+            t.get("content", "")
+            for t in chat_history[-6:]
+            if t.get("role") == "user"
+        )
+        has_company_ctx = bool(_SUPPORTED_COMPANY_PAT.search(recent_user_text))
+
+        if has_company_ctx and (
+            _PRONOUN_OR_FOLLOWUP_PAT.search(q_s)
+            or re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE)
+            or _FINANCE_TOPIC_PAT.search(q_s)
+        ):
+            return "rag"
+
         if _FINANCE_TOPIC_PAT.search(q_s):
             if re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE):
                 return "rag"
             return "general_finance"
+
+        # ── Conversation-context fallback for short ambiguous follow-ups ──
+        if chat_history:
+            if has_company_ctx:
+                return "rag"
+            if _FINANCE_TOPIC_PAT.search(recent_user_text):
+                return "general_finance"
+
         return "refuse"
 
+    # ── Conversation-aware query rewriting ─────────────────────────────────
+
+    @staticmethod
+    def _fallback_rewrite(question: str, chat_history: Sequence[Dict[str, str]]) -> str:
+        """Deterministic fallback rewrite carrying forward last company/year when LLM is unavailable."""
+        q = question.strip()
+        if _SUPPORTED_COMPANY_PAT.search(q):
+            return q
+        prior_users = " ".join(
+            t.get("content", "") for t in chat_history[-6:] if t.get("role") == "user"
+        )
+        comp_match = _SUPPORTED_COMPANY_PAT.search(prior_users)
+        yr_matches = re.findall(r"\b(?:fy\s*)?(202[234])\b", prior_users, re.IGNORECASE)
+        parts = [q]
+        if comp_match:
+            parts.append(comp_match.group(0))
+        if yr_matches and not re.search(r"\b(?:fy\s*)?(202[234])\b", q, re.IGNORECASE):
+            parts.append(f"FY{yr_matches[-1]}")
+        return " ".join(parts)
+
+    def rewrite_with_context(
+        self,
+        question: str,
+        chat_history: Sequence[Dict[str, str]] = (),
+    ) -> str:
+        """
+        Rewrites a vague or elliptical follow-up question into a fully
+        self-contained 10-K search question using prior conversation context.
+
+        Examples:
+          History:  "How much did Apple spend on share repurchases in FY2024?" → "$95B"
+          User:     "I am talking about shares not value"
+          Rewrite:  "What was the number of shares repurchased by Apple in FY2024?"
+
+          History:  "What were Apple's total net sales in FY2024?"
+          User:     "What about Microsoft?"
+          Rewrite:  "What were Microsoft's total net sales in FY2024?"
+        """
+        q = (question or "").strip()
+        if not q or not chat_history:
+            return q
+
+        # Only skip rewriting if the query already names a company AND is a complete
+        # standalone question (not a short comparison like "What about Microsoft?").
+        is_self_contained = (
+            bool(_SUPPORTED_COMPANY_PAT.search(q))
+            and len(q.split()) >= 6
+            and not _PRONOUN_OR_FOLLOWUP_PAT.search(q)
+        )
+        if is_self_contained:
+            return q
+
+        # Collect recent non-refusal turns as compact conversation context
+        recent_lines: List[str] = []
+        cleaned = [
+            t for t in chat_history
+            if t.get("role") in ("user", "assistant")
+            and (t.get("content") or "").strip()
+            and not (t.get("role") == "assistant" and REFUSAL_MESSAGE in (t.get("content") or ""))
+        ][-6:]
+
+        for turn in cleaned:
+            role_label = "User" if turn["role"] == "user" else "Assistant"
+            content = turn["content"].strip().replace("\n", " ")
+            if turn["role"] == "assistant" and len(content) > 220:
+                content = content[:220].rstrip() + "…"
+            recent_lines.append(f"{role_label}: {content}")
+
+        if not recent_lines:
+            return q
+
+        history_block = "\n".join(recent_lines)
+        examples = (
+            "Examples of converting follow-ups into standalone SEC 10-K search questions:\n"
+            '- History: User asked Meta capital expenditures in FY2024 -> Follow-up: "what about Amazon?" -> Standalone: What were Amazon\'s capital expenditures in FY2024?\n'
+            '- History: User asked Apple net income in FY2024 (bot gave dollar amount) -> Follow-up: "I meant percentage margin, not dollar value" -> Standalone: What was Apple\'s net profit margin percentage in FY2024?\n'
+            '- History: User asked Google cloud revenue in FY2024 -> Follow-up: "how about the prior year?" -> Standalone: What was Google\'s cloud revenue in FY2023?\n'
+            '- History: User asked Apple gross margin in FY2024 -> Follow-up: "why did it change?" -> Standalone: Why did Apple\'s gross margin change in FY2024?'
+        )
+        user_msg = (
+            f"{examples}\n\n"
+            "Now rewrite this conversation's latest follow-up into ONE standalone question "
+            "preserving the company, fiscal year, and user intent. Output ONLY the standalone question.\n\n"
+            f"History:\n{history_block}\n"
+            f"Follow-up: {q}\n"
+            "Standalone:"
+        )
+        messages = [
+            {
+                "role": "system",
+                "content": "You rewrite follow-up chat messages into clear standalone search questions.",
+            },
+            {"role": "user", "content": user_msg},
+        ]
+        prompt = render_chat(messages, add_generation_prompt=True)
+
+        rewritten = ""
+        if self.backend == "ollama" and self.ollama_model:
+            try:
+                rewritten = self._call_ollama(prompt, max_tokens=90, temperature=0.0)
+            except Exception as exc:
+                logger.warning(f"Query rewrite via Ollama failed ({exc}).")
+        elif self.backend == "llama_cpp" and self.llm is not None:
+            try:
+                out = self.llm(
+                    prompt, max_tokens=90, temperature=0.0, stop=["<|eot_id|>", "\n"]
+                )
+                rewritten = out["choices"][0]["text"].strip()
+            except Exception:
+                pass
+
+        # Clean formatting artifacts and validate
+        rewritten = rewritten.splitlines()[0].strip() if rewritten else ""
+        rewritten = re.sub(r"^(?:Standalone|Rewritten(?:\s+question)?)\s*:\s*", "", rewritten, flags=re.IGNORECASE)
+        rewritten = rewritten.strip().strip('"').strip("'").strip()
+
+        if (
+            not rewritten
+            or len(rewritten) > max(140, len(q) * 5)
+            or len(rewritten) < 6
+            or rewritten.lower().startswith(("i ", "as ", "sure", "here"))
+        ):
+            return self._fallback_rewrite(q, chat_history)
+
+        logger.info(f"Query rewritten: '{q}' → '{rewritten}'")
+        return rewritten
+
     def generate_general_finance(
-        self, question: str, max_tokens: int = 400, temperature: float = 0.2
+        self,
+        question: str,
+        max_tokens: int = 450,
+        temperature: float = 0.2,
+        chat_history: Sequence[Dict[str, str]] = (),
     ) -> Dict[str, Any]:
-        """Answers general finance / SEC concept questions using local FinSight LLM."""
+        """Answers general finance / SEC concept and conversational follow-up questions."""
         t_start = time.perf_counter()
         q_clean = (question or "").strip()
 
@@ -243,16 +430,32 @@ class FinSightGenerator:
             }
 
         sys_msg = (
-            "You are FinSight AI, a knowledgeable financial and accounting research assistant. "
+            "You are FinSight AI, a knowledgeable, intellectual financial and accounting research assistant. "
             "Your 10-K knowledge base covers FY2023-FY2024 SEC Form 10-K filings for six companies: "
             "Apple (AAPL), Microsoft (MSFT), Amazon (AMZN), Alphabet (GOOGL), Meta (META), and NVIDIA (NVDA). "
-            "Explain general finance, accounting, and SEC filing concepts clearly, accurately, and concisely "
-            "(under 200 words) using clean markdown formatting. Do not fabricate specific company metrics."
+            "Explain financial concepts and follow-up questions clearly, accurately, and in plain English "
+            "using clean markdown formatting (bullet points or short paragraphs where helpful). "
+            "Use prior conversation messages to understand what the user is referring to, and do not fabricate new company numbers."
         )
-        messages = [
-            {"role": "system", "content": sys_msg},
-            {"role": "user", "content": q_clean},
-        ]
+        messages: List[Dict[str, str]] = [{"role": "system", "content": sys_msg}]
+
+        # Inject recent non-refusal conversation history for context continuity
+        cleaned = [
+            t for t in chat_history
+            if t.get("role") in ("user", "assistant")
+            and (t.get("content") or "").strip()
+            and not (t.get("role") == "assistant" and REFUSAL_MESSAGE in (t.get("content") or ""))
+        ][-6:]
+
+        for idx, turn in enumerate(cleaned):
+            content = turn["content"].strip()
+            if turn["role"] == "assistant":
+                limit = 600 if idx >= len(cleaned) - 2 else 250
+                if len(content) > limit:
+                    content = content[:limit].rstrip() + "…"
+            messages.append({"role": turn["role"], "content": content})
+
+        messages.append({"role": "user", "content": q_clean})
         prompt = render_chat(messages, add_generation_prompt=True)
 
         answer = ""
@@ -290,6 +493,8 @@ class FinSightGenerator:
         context_chunks: Sequence[Dict[str, Any]],
         max_tokens: int = 512,
         temperature: float = 0.1,
+        chat_history: Sequence[Dict[str, str]] = (),
+        conversational: bool = False,
     ) -> Dict[str, Any]:
         """
         Generates an attributed, citation-enforced financial answer given
@@ -361,7 +566,10 @@ class FinSightGenerator:
                 ch_copy["score"] = 0.0
             safe_chunks.append(ch_copy)
         context_block = format_context_block(safe_chunks, max_tokens=1800)
-        prompt = build_prompt(clean_query, context_block)
+        if chat_history or conversational:
+            prompt = build_prompt_with_history(clean_query, context_block, chat_history)
+        else:
+            prompt = build_prompt(clean_query, context_block)
 
         # 1. In-process GGUF Inference
         if self.backend == "llama_cpp" and self.llm is not None:
@@ -484,6 +692,9 @@ class FinSightGenerator:
             or "cannot answer this question based on the provided" in ans.lower()
         ):
             return REFUSAL_MESSAGE
+
+        # Normalize placeholder [SOURCE N] if a model echoes the letter N literally
+        ans = re.sub(r"\[SOURCE\s+N\]", "[SOURCE 1]", ans, flags=re.IGNORECASE)
 
         if not has_citation(ans):
             ans = f"{ans} [SOURCE 1]"

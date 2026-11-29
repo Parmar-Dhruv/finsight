@@ -942,10 +942,19 @@ def _handle_input(
     with st.chat_message("user"):
         st.markdown(prompt)
 
+    # ── Build recent conversation history for context continuity ──
+    chat_history = [
+        {"role": m["role"], "content": m["content"]}
+        for m in messages[-8:]
+        if m.get("role") in ("user", "assistant")
+        and m.get("content")
+        and not m.get("metadata", {}).get("is_refusal")
+    ]
+
     # ── Generate answer ──
     with st.chat_message("assistant", avatar=_get_logo_icon()):
         generator = _get_generator()
-        route = generator.classify_query(prompt)
+        route = generator.classify_query(prompt, chat_history=chat_history)
 
         if route == "refuse":
             from generation.prompt_templates import REFUSAL_MESSAGE
@@ -959,7 +968,9 @@ def _handle_input(
 
         if route in ("greeting", "general_finance"):
             with st.spinner("Thinking…"):
-                result = generator.generate_general_finance(prompt)
+                result = generator.generate_general_finance(
+                    prompt, chat_history=chat_history
+                )
             answer = result["answer"]
             is_refusal = bool(result.get("is_refusal"))
             meta = {"is_refusal": is_refusal}
@@ -971,26 +982,43 @@ def _handle_input(
             st.rerun()
             return
 
-        with st.spinner("Searching filings…"):
-            ticker, fiscal_year = _auto_detect(prompt)
+        with st.spinner("Understanding context & searching filings…"):
+            search_query = generator.rewrite_with_context(
+                prompt, chat_history=chat_history
+            )
+            ticker, fiscal_year = _auto_detect(search_query)
 
             try:
                 retriever = _get_retriever()
                 chunks = retriever.retrieve(
-                    query=prompt,
+                    query=search_query,
                     k=5,
                     ticker=ticker,
                     fiscal_year=fiscal_year,
                     hybrid=True,
                     rerank=False,
                 )
+                if not chunks and fiscal_year is not None:
+                    chunks = retriever.retrieve(
+                        query=search_query,
+                        k=5,
+                        ticker=ticker,
+                        fiscal_year=None,
+                        hybrid=True,
+                        rerank=False,
+                    )
             except Exception as exc:
                 err = f"Sorry, I encountered a retrieval error: {exc}"
                 st.error(err)
                 store.add_message(session_id, "assistant", err, metadata={"is_refusal": True})
                 return
 
-            result = generator.generate(question=prompt, context_chunks=chunks)
+            result = generator.generate(
+                question=search_query,
+                context_chunks=chunks,
+                chat_history=chat_history,
+                conversational=True,
+            )
 
             answer = result["answer"]
             is_refusal = bool(result.get("is_refusal"))
