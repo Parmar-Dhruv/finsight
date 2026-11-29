@@ -228,6 +228,30 @@ def _get_generator():
     return FinSightGenerator.get_instance()
 
 
+def _get_fresh_generator():
+    """Return cached FinSightGenerator, hot-reloading backend modules if stale."""
+    import importlib
+    import inspect
+
+    gen = _get_generator()
+    sig_cls = inspect.signature(gen.classify_query).parameters
+    sig_gen = inspect.signature(gen.generate).parameters
+    if (
+        "chat_history" not in sig_cls
+        or "conversational" not in sig_gen
+        or not hasattr(gen, "rewrite_with_context")
+    ):
+        import generation.inference as inf_mod
+        import generation.prompt_templates as pt_mod
+
+        importlib.reload(pt_mod)
+        importlib.reload(inf_mod)
+        inf_mod.FinSightGenerator._instance = None
+        _get_generator.clear()
+        gen = _get_generator()
+    return gen
+
+
 # ═══════════════════════════════════════════════════════════════════════
 #  Helpers
 # ═══════════════════════════════════════════════════════════════════════
@@ -953,7 +977,7 @@ def _handle_input(
 
     # ── Generate answer ──
     with st.chat_message("assistant", avatar=_get_logo_icon()):
-        generator = _get_generator()
+        generator = _get_fresh_generator()
         route = generator.classify_query(prompt, chat_history=chat_history)
 
         if route == "refuse":
