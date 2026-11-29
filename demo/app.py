@@ -655,35 +655,31 @@ def _render_auth(store: AuthChatStore) -> None:
             visibility: hidden !important;
         }}
 
-        /* Full-bleed unscrollable split viewport */
+        /* Full-bleed split viewport fitting cleanly in 100vh without scrollbar */
         html, body,
         [data-testid="stAppViewContainer"],
         section[data-testid="stMain"],
         .stApp {{
             background: #10131c !important;
-            height: 100vh !important;
-            max-height: 100vh !important;
-            overflow: hidden !important;
+            overflow-x: hidden !important;
         }}
         .block-container {{
             max-width: 100% !important;
-            height: 100vh !important;
             padding: 0 !important;
             margin: 0 !important;
-            overflow: hidden !important;
         }}
         section[data-testid="stMain"] > div {{
             padding: 0 !important;
-            height: 100vh !important;
-            overflow: hidden !important;
+        }}
+        /* Remove Streamlit's default 1rem vertical gap above the split columns */
+        .block-container > div[data-testid="stVerticalBlock"] {{
+            gap: 0 !important;
         }}
 
         /* Left hero panel with financial grid & radial glow */
         .st-key-auth_left {{
-            height: 100vh !important;
             min-height: 100vh !important;
-            max-height: 100vh !important;
-            overflow: hidden !important;
+            box-sizing: border-box !important;
             background-color: #0b0e15 !important;
             background-image:
                 radial-gradient(ellipse 72% 60% at 88% 45%, rgba(56, 189, 248, 0.16) 0%, rgba(79, 70, 229, 0.09) 42%, transparent 72%),
@@ -699,10 +695,8 @@ def _render_auth(store: AuthChatStore) -> None:
 
         /* Right auth panel */
         .st-key-auth_right {{
-            height: 100vh !important;
             min-height: 100vh !important;
-            max-height: 100vh !important;
-            overflow: hidden !important;
+            box-sizing: border-box !important;
             background: #10131c !important;
             display: flex !important;
             flex-direction: column !important;
@@ -821,28 +815,14 @@ def _render_auth(store: AuthChatStore) -> None:
 
         /* Responsive stacking on narrow viewports */
         @media (max-width: 900px) {{
-            html, body,
-            [data-testid="stAppViewContainer"],
-            section[data-testid="stMain"],
-            .stApp,
-            .block-container,
-            section[data-testid="stMain"] > div {{
-                height: auto !important;
-                max-height: none !important;
-                overflow-y: auto !important;
-            }}
             .st-key-auth_left {{
-                height: auto !important;
                 min-height: auto !important;
-                max-height: none !important;
                 padding: 2rem 1.5rem !important;
                 border-right: none !important;
                 border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
             }}
             .st-key-auth_right {{
-                height: auto !important;
                 min-height: auto !important;
-                max-height: none !important;
                 padding: 1.75rem 1rem 2.5rem 1rem !important;
             }}
         }}
