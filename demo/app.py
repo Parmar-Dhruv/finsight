@@ -109,102 +109,284 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# ── Custom CSS — ChatGPT-style polish ───────────────────────────────────
+# ── Minimal shared chrome hiding (safe for both auth & chat pages) ────────
 st.markdown(
     """
     <style>
-    /* ---- Hide Streamlit Deploy button, hamburger menu & footer ---- */
     [data-testid="stAppDeployButton"],
     [data-testid="stToolbarActions"],
     .stDeployButton,
     #MainMenu,
-    footer {
-        display: none !important;
-        visibility: hidden !important;
-    }
-    /* ---- Hide header bar entirely ---- */
-    header[data-testid="stHeader"] {
-        background: transparent !important;
-    }
-
-    /* ---- Global ---- */
-    .block-container { max-width: 860px; padding-top: 1.5rem; }
-
-    /* ---- Citation badge ---- */
-    .src-badge {
-        display: inline-block;
-        background: #1f6feb;
-        color: #fff;
-        padding: 1px 7px;
-        border-radius: 6px;
-        font-size: 0.78em;
-        font-weight: 600;
-        margin: 0 2px;
-        cursor: default;
-    }
-
-    /* ---- Source card inside expander ---- */
-    .source-card {
-        border-left: 3px solid #1f6feb;
-        padding: 0.6rem 0.8rem;
-        margin-bottom: 0.7rem;
-        border-radius: 4px;
-        background: rgba(31,111,235,0.04);
-    }
-    .source-card .src-heading {
-        font-weight: 600;
-        font-size: 0.92em;
-        margin-bottom: 0.3rem;
-        color: #1f6feb;
-    }
-    .source-card .src-text {
-        font-size: 0.85em;
-        line-height: 1.55;
-        color: inherit;
-    }
-    .source-card table.src-table {
-        width: 100%;
-        border-collapse: collapse;
-        margin: 0.4rem 0;
-        font-size: 0.83em;
-    }
-    .source-card table.src-table th,
-    .source-card table.src-table td {
-        border: 1px solid rgba(128, 128, 128, 0.25);
-        padding: 4px 8px;
-        text-align: left;
-    }
-    .source-card table.src-table tr:first-child td {
-        font-weight: 600;
-        background: rgba(31, 111, 235, 0.08);
-    }
-    .cited-pill {
-        display: inline-block;
-        background: rgba(35, 134, 54, 0.22);
-        color: #3fb950;
-        border: 1px solid rgba(63, 185, 80, 0.4);
-        padding: 0 6px;
-        border-radius: 10px;
-        font-size: 0.78em;
-        margin-left: 6px;
-        font-weight: 600;
-    }
-
-    /* ---- Welcome card starters ---- */
-    .welcome-area { text-align: center; margin-top: 6rem; }
-    .welcome-area h2 { font-weight: 400; }
-
-    /* ---- Sidebar polish ---- */
-    [data-testid="stSidebar"] {
-        display: block;
-    }
-    [data-testid="stSidebar"] .stButton > button {
-        text-align: left;
-    }
+    footer { display: none !important; visibility: hidden !important; }
+    header[data-testid="stHeader"] { background: transparent !important; }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+
+def _apply_chat_styles() -> None:
+    """Apply FinSight AI dark ChatGPT-style theme only on the authenticated chat page."""
+    st.markdown(
+        """
+        <style>
+        /* ── Global dark canvas matching FinSight AI brand ── */
+        html, body, [data-testid="stAppViewContainer"],
+        [data-testid="stMain"], .main, .stApp {
+            background-color: #0d1017 !important;
+            background-image: radial-gradient(
+                ellipse 65% 40% at 50% 0%,
+                rgba(82, 88, 246, 0.09) 0%,
+                rgba(56, 189, 248, 0.03) 45%,
+                transparent 75%
+            ) !important;
+            color: #e8ecf4 !important;
+        }
+        .block-container {
+            max-width: 840px !important;
+            padding-top: 1.4rem !important;
+            padding-bottom: 2rem !important;
+        }
+
+        /* ── Sidebar ── */
+        [data-testid="stSidebar"] {
+            background-color: #111520 !important;
+            border-right: 1px solid rgba(255, 255, 255, 0.07) !important;
+        }
+        [data-testid="stSidebar"] * { color: #cbd5e1 !important; }
+
+        .sb-user-card {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 12px;
+            padding: 0.65rem 0.75rem;
+            margin-bottom: 0.65rem;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .sb-avatar {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #5258f6, #38bdf8);
+            color: #ffffff !important;
+            font-weight: 700;
+            font-size: 0.85rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .sb-user-meta { overflow: hidden; }
+        .sb-user-name {
+            font-weight: 600;
+            font-size: 0.88rem;
+            color: #f8fafc !important;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .sb-user-email {
+            font-size: 0.75rem;
+            color: #7d8699 !important;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        /* Sidebar buttons */
+        [data-testid="stSidebar"] .stButton > button {
+            background: rgba(255, 255, 255, 0.02) !important;
+            border: 1px solid rgba(255, 255, 255, 0.09) !important;
+            color: #cbd5e1 !important;
+            border-radius: 10px !important;
+            font-size: 0.84rem !important;
+            padding: 0.45rem 0.85rem !important;
+            text-align: left !important;
+            transition: all 0.16s ease !important;
+        }
+        [data-testid="stSidebar"] .stButton > button:hover {
+            background: rgba(255, 255, 255, 0.07) !important;
+            border-color: rgba(255, 255, 255, 0.18) !important;
+        }
+
+        /* Primary "+ New Chat" button — FinSight indigo gradient */
+        [data-testid="stSidebar"] .stButton > button[kind="primary"],
+        [data-testid="stSidebar"] .stButton > button[data-testid*="primary"] {
+            background: linear-gradient(135deg, #5258f6 0%, #4349e6 100%) !important;
+            border: 1px solid rgba(255, 255, 255, 0.12) !important;
+            color: #ffffff !important;
+            font-weight: 600 !important;
+            text-align: center !important;
+            box-shadow: 0 4px 14px rgba(82, 88, 246, 0.28) !important;
+        }
+        [data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {
+            background: linear-gradient(135deg, #6066fa 0%, #5258f6 100%) !important;
+            box-shadow: 0 6px 18px rgba(82, 88, 246, 0.38) !important;
+        }
+
+        [data-testid="stSidebar"] h5 {
+            color: #64748b !important;
+            font-size: 0.7rem !important;
+            letter-spacing: 0.08em !important;
+            text-transform: uppercase !important;
+            margin: 0.9rem 0 0.4rem !important;
+        }
+        [data-testid="stSidebar"] hr {
+            border-color: rgba(255, 255, 255, 0.07) !important;
+            margin: 0.8rem 0 !important;
+        }
+
+        /* ── Welcome hero ── */
+        .welcome-area {
+            text-align: center;
+            margin-top: 2.8rem;
+            margin-bottom: 1.6rem;
+        }
+        .welcome-area h2 {
+            font-size: 2.05rem !important;
+            font-weight: 600 !important;
+            letter-spacing: -0.02em !important;
+            color: #f8fafc !important;
+            margin: 0 0 0.55rem 0 !important;
+        }
+        .welcome-area .sub {
+            color: #94a3b8;
+            font-size: 0.92rem;
+            line-height: 1.55;
+            max-width: 520px;
+            margin: 0 auto 1rem auto;
+        }
+        .ticker-strip {
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 0.5rem;
+        }
+        .ticker-pill {
+            font-size: 0.72rem;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            color: #93c5fd;
+            background: rgba(56, 189, 248, 0.08);
+            border: 1px solid rgba(56, 189, 248, 0.22);
+            padding: 2px 9px;
+            border-radius: 999px;
+        }
+
+        /* ── Starter prompt cards ── */
+        .st-key-starter_grid .stButton > button {
+            background: #141824 !important;
+            border: 1px solid rgba(255, 255, 255, 0.08) !important;
+            border-radius: 12px !important;
+            color: #cbd5e1 !important;
+            font-size: 0.84rem !important;
+            line-height: 1.4 !important;
+            padding: 0.75rem 0.9rem !important;
+            text-align: left !important;
+            min-height: 68px !important;
+            white-space: normal !important;
+            transition: all 0.16s ease !important;
+        }
+        .st-key-starter_grid .stButton > button:hover {
+            background: #1a2030 !important;
+            border-color: rgba(82, 88, 246, 0.55) !important;
+            color: #ffffff !important;
+            transform: translateY(-1px);
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28) !important;
+        }
+
+        /* ── Chat input bar ── */
+        [data-testid="stBottom"],
+        [data-testid="stBottom"] > div {
+            background: transparent !important;
+        }
+        [data-testid="stChatInput"] {
+            background-color: #141824 !important;
+            border: 1px solid rgba(255, 255, 255, 0.12) !important;
+            border-radius: 16px !important;
+            padding: 0.35rem 0.65rem !important;
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35) !important;
+        }
+        [data-testid="stChatInput"] textarea {
+            background: transparent !important;
+            color: #f1f5f9 !important;
+            font-size: 0.92rem !important;
+        }
+        [data-testid="stChatInput"] textarea::placeholder { color: #64748b !important; }
+        [data-testid="stChatInputSubmitButton"] button {
+            background: #5258f6 !important;
+            border-radius: 10px !important;
+            color: #ffffff !important;
+        }
+        [data-testid="stChatInput"]:focus-within {
+            border-color: rgba(82, 88, 246, 0.65) !important;
+            box-shadow: 0 0 0 2px rgba(82, 88, 246, 0.2), 0 8px 28px rgba(0, 0, 0, 0.4) !important;
+        }
+
+        /* ── Chat messages ── */
+        [data-testid="stChatMessage"] {
+            background: transparent !important;
+            border: none !important;
+            padding: 0.65rem 0.25rem !important;
+        }
+
+        /* ── Citation badge ── */
+        .src-badge {
+            display: inline-block;
+            background: rgba(82, 88, 246, 0.22);
+            color: #93c5fd;
+            border: 1px solid rgba(82, 88, 246, 0.45);
+            padding: 1px 7px;
+            border-radius: 6px;
+            font-size: 0.78em;
+            font-weight: 600;
+            margin: 0 2px;
+        }
+
+        /* ── Source card ── */
+        .source-card {
+            border-left: 3px solid #5258f6;
+            padding: 0.65rem 0.85rem;
+            margin-bottom: 0.7rem;
+            border-radius: 8px;
+            background: #141824;
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            border-right: 1px solid rgba(255, 255, 255, 0.06);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .source-card .src-heading {
+            font-weight: 600; font-size: 0.9em;
+            margin-bottom: 0.35rem; color: #93c5fd;
+        }
+        .source-card .src-text {
+            font-size: 0.85em; line-height: 1.55; color: #cbd5e1;
+        }
+        .source-card table.src-table {
+            width: 100%; border-collapse: collapse;
+            margin: 0.45rem 0; font-size: 0.83em;
+        }
+        .source-card table.src-table th,
+        .source-card table.src-table td {
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            padding: 4px 8px; text-align: left;
+        }
+        .source-card table.src-table tr:first-child td {
+            font-weight: 600; background: rgba(82, 88, 246, 0.14);
+        }
+        .cited-pill {
+            display: inline-block;
+            background: rgba(35, 134, 54, 0.22); color: #3fb950;
+            border: 1px solid rgba(63, 185, 80, 0.4);
+            padding: 0 6px; border-radius: 10px;
+            font-size: 0.76em; margin-left: 6px; font-weight: 600;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -822,17 +1004,28 @@ def _render_sidebar(store: AuthChatStore, user: Dict[str, Any]) -> int:
 
     with st.sidebar:
         # ── Brand header ──
-        sb_icon = _logo_img_html(30)
+        sb_icon = _logo_img_html(28)
         st.markdown(
-            f'<div style="display:flex;align-items:center;gap:10px;margin-bottom:0.8rem;">'
+            f'<div style="display:flex;align-items:center;gap:9px;padding:0.3rem 0 0.9rem 0;">'
             f'{sb_icon}'
-            f'<span style="font-size:1.15rem;font-weight:700;color:#f8fafc;letter-spacing:-0.015em;">FinSight AI</span>'
+            f'<span style="font-size:1.1rem;font-weight:700;color:#f0f2f5;letter-spacing:-0.01em;">FinSight AI</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
-        # ── User + sign-out ──
-        st.markdown(f"**👤 {user['name']}**")
-        st.caption(user["email"])
+        # ── User profile card ──
+        initials = "".join(p[0].upper() for p in user["name"].split()[:2]) or "FA"
+        st.markdown(
+            f'<div class="sb-user-card">'
+            f'<div class="sb-avatar">{_escape_html(initials)}</div>'
+            f'<div class="sb-user-meta">'
+            f'<div class="sb-user-name">{_escape_html(user["name"])}</div>'
+            f'<div class="sb-user-email">{_escape_html(user["email"])}</div>'
+            f'</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        # ── Sign Out ──
         if st.button("Sign Out", use_container_width=True):
             for k in ("user", "active_session", "pending_prompt"):
                 st.session_state.pop(k, None)
@@ -878,24 +1071,36 @@ def _render_chat(store: AuthChatStore, user: Dict[str, Any], session_id: int) ->
     # ── Welcome screen (empty conversation) ──
     if not messages:
         welcome_icon = _logo_img_html(
-            52,
-            "margin: 0 auto 14px auto; box-shadow: 0 8px 24px rgba(82, 88, 246, 0.3);",
+            62,
+            "margin: 0 auto 18px auto; box-shadow: 0 10px 30px rgba(82,88,246,0.38);",
+        )
+        ticker_pills = "".join(
+            f'<span class="ticker-pill">{t}</span>'
+            for t in ("AAPL", "MSFT", "AMZN", "GOOGL", "META", "NVDA", "FY2023–2024")
         )
         st.markdown(
             f'<div class="welcome-area">'
-            f"{welcome_icon}"
-            "<h2>What would you like to know?</h2>"
-            "<p style='color:#888'>Ask about revenue, margins, risks, or any details "
-            "from Apple, Microsoft, Amazon, Alphabet, Meta, or NVIDIA SEC 10-K filings.</p>"
-            "</div>",
+            f'{welcome_icon}'
+            f'<h2>What would you like to know?</h2>'
+            f'<p class="sub">Ask about revenue, margins, risks, or any details '
+            f'from Apple, Microsoft, Amazon, Alphabet, Meta, or NVIDIA SEC 10-K filings.</p>'
+            f'<div class="ticker-strip">{ticker_pills}</div>'
+            f'</div>',
             unsafe_allow_html=True,
         )
-        cols = st.columns(len(EXAMPLE_QUERIES))
-        for idx, (col, q) in enumerate(zip(cols, EXAMPLE_QUERIES)):
-            short = q[:32] + "…" if len(q) > 32 else q
-            if col.button(short, key=f"starter_{idx}", use_container_width=True):
-                st.session_state.pending_prompt = q
-                st.rerun()
+        # Clean 2-row readable starter prompt cards (no awkward truncation)
+        with st.container(key="starter_grid"):
+            row1 = st.columns(3)
+            for idx, (col, q) in enumerate(zip(row1, EXAMPLE_QUERIES[:3])):
+                if col.button(q, key=f"starter_{idx}", use_container_width=True):
+                    st.session_state.pending_prompt = q
+                    st.rerun()
+            if len(EXAMPLE_QUERIES) > 3:
+                row2 = st.columns(2)
+                for idx, (col, q) in enumerate(zip(row2, EXAMPLE_QUERIES[3:]), start=3):
+                    if col.button(q, key=f"starter_{idx}", use_container_width=True):
+                        st.session_state.pending_prompt = q
+                        st.rerun()
         # Still show chat_input even on welcome screen
         _handle_input(store, user, session_id, messages)
         return
@@ -1021,6 +1226,7 @@ def main() -> None:
         _render_auth(store)
         return
 
+    _apply_chat_styles()
     session_id = _render_sidebar(store, user)
     _render_chat(store, user, session_id)
 
