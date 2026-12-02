@@ -127,10 +127,10 @@ These are fixed. Not up for debate mid-project to avoid scope drift and hardware
 |-------|-------|---------------|---------|
 | Phase 0 — Setup & Planning | 1 | All (joint) | ✅ Done |
 | Phase 1 — Data & Baseline | 2–3 | Nilay / Jay | ✅ Done (N-1, J-1, J-2 complete) |
-| Phase 2 — Domain Adaptation | 4–6 | Nilay + Dhruv | 🔄 In Progress (N-2..N-5 ✅ done; D-1..D-4 harnesses ✅ done; D-3 training run pending free-tier T4) |
-| Phase 3 — Integration & Evaluation | 7–8 | Jay / All | ⬜ Not Started |
-| Phase 4 — Deployment & Polish | 9–10 | Jay | ⬜ Not Started |
-| Phase 5 — Report & Presentation | 11–12 | All (joint) | ⬜ Not Started |
+| Phase 2 — Domain Adaptation | 4–6 | Nilay + Dhruv + Jay | ✅ Done (N-2..N-5, D-1..D-4 runs, J-3 MLflow complete) |
+| Phase 3 — Integration & Evaluation | 7–8 | Jay / All | ✅ Done (J-4, J-5, N/D-1 complete) |
+| Phase 4 — Deployment & Polish | 9–10 | Jay / Nilay | ✅ Done (J-6, J-7, A-1, Interactive Chatbot UI + Ollama + Auth) |
+| Phase 5 — Report & Presentation | 11–12 | All (joint) | ✅ Done (A-2 `ACADEMIC_REPORT.md`, A-3 `README.md`) |
 
 ### Phase 0 — Setup & Planning (Week 1)
 - [x] Finalize scope: single domain/sector, specific filing types, date range (6 Big Tech companies, FY2023-2024 10-K filings)
@@ -141,7 +141,7 @@ These are fixed. Not up for debate mid-project to avoid scope drift and hardware
 
 ### Phase 1 — Data & Baseline (Weeks 2–3)
 - [x] Nilay: corpus acquisition + parsing; naive baseline (fixed-chunk + generic embedding + brute-force NumPy cosine)
-- [ ] Dhruv: baseline generation (base LLM + naive RAG context; no fine-tuning yet)
+- [x] Dhruv: baseline / unaugmented LLM generation comparison (`generate_without_rag()` in `generation/inference.py`)
 - [x] Jay: scaffold FastAPI service calling naive pipeline end-to-end; Docker + docker-compose (J-1, J-2)
 - **Deliverable:** Working naive RAG baseline, end-to-end, with baseline metrics recorded
 
@@ -149,26 +149,26 @@ These are fixed. Not up for debate mid-project to avoid scope drift and hardware
 - [x] Nilay: structure-aware chunking, BGE embeddings, hybrid retrieval (BM25+RRF), metadata filtering, cross-encoder reranking, BGE transparency note (N-2..N-5 completed & benchmarked)
 - [x] Dhruv: build/curate fine-tuning dataset (D-1 ✅); citation-enforced prompting + refusal template (D-2 ✅)
 - [x] Dhruv: QLoRA training harness (D-3 ✅ `generation/train_lora.py`); GGUF merge+export harness (D-4 ✅ `generation/quantize_gguf.py`)
-- [ ] Dhruv: **run** D-3 training on free-tier T4, then D-4 export (pending compute)
-- [ ] Jay: integrate experiment tracking (MLflow J-3); automate eval pipeline per iteration
+- [x] Dhruv + Nilay: **ran** D-3 QLoRA training on Colab Tesla T4 GPU and D-4 GGUF Q4_K_M export (`finsight-llama-3.2-3b-q4_k_m.gguf`)
+- [x] Jay: integrated experiment tracking (MLflow J-3 via local SQLite + `scripts/mlflow_replay.py` + Docker service)
 - **Deliverable:** Domain-adapted retrieval + fine-tuned generation, each independently benchmarked vs. Phase 1
 
 ### Phase 3 — Integration & Evaluation (Weeks 7–8)
-- Jay: full pipeline integration (adapted retrieval + fine-tuned generation + API)
-- All: comparative evaluation matrix — base LLM / naive RAG / adapted-retrieval-only / fine-tuned-only / full system
-- Nilay + Dhruv: error analysis on own modules (retrieval miss vs. generation hallucination vs. numeric error)
-- **Deliverable:** Full metrics table, error analysis writeup
+- [x] Jay: full pipeline integration (`api/main.py` J-4 wiring `FinSightRetriever` + `FinSightGenerator` into `/health`, `/metadata`, `/retrieve`, `/query`)
+- [x] All: comparative evaluation matrix (`eval/j5_comparative_eval.py` — 5 configurations across 100 questions; Full FinSight HR@1 82.0%, HR@5 94.0%, MRR 0.8683, Citation 100.0%)
+- [x] Nilay + Dhruv: error analysis on failures (`eval/error_analysis.py` N/D-1; retrieval misses reduced from 66% Naive RAG to 6% Full FinSight)
+- **Deliverable:** Full metrics table (`evaluation/results/j5_comparative_matrix.json`), error analysis writeup (`evaluation/results/nd1_error_analysis.json`)
 
 ### Phase 4 — Deployment & Polish (Weeks 9–10)
-- Jay: finalize containerized deployment (one-command setup), monitoring dashboard
-- Optional: Streamlit/Gradio demo frontend with citations shown
-- All: architecture diagram, setup instructions, API docs
-- **Deliverable:** Deployed/deployable system, demo video or live demo, full documentation
+- [x] Jay: containerized deployment, CPU latency profiling (`scripts/profile_latency.py` J-6: p95 3,836.8 ms < 5s SLA), and `/metrics` monitoring middleware (J-7)
+- [x] Nilay + Jay: full interactive Streamlit chatbot (`demo/app.py`) with local Ollama (`finsight-llama3:latest`), live token streaming, multi-turn context memory, query rewriting, multi-company retrieval, SQLite auth & chat persistence (`demo/auth_store.py`), split-screen login page, and official `docs/FinSight_Logo.png` branding
+- [x] All: architecture & API documentation (`docs/ARCHITECTURE_AND_API.md` A-1)
+- **Deliverable:** Deployed/deployable system, interactive web chatbot, full documentation
 
 ### Phase 5 — Report & Presentation (Weeks 11–12)
-- Academic report: problem → related work → methodology → results → limitations → future work
-- Portfolio artifacts: README with results table, architecture diagram, demo link/video, individual contributions
-- **Deliverable:** Final report, presentation slides, polished GitHub repo
+- [x] Academic report (`docs/ACADEMIC_REPORT.md` A-2): problem → related work → methodology → results → error analysis → limitations → future work
+- [x] Portfolio artifacts (`README.md` A-3): scoreboard, architecture, quickstart, and team contributions
+- **Deliverable:** Final report, polished GitHub repo (`69 passed, 1 skipped` tests)
 
 ---
 
@@ -192,21 +192,21 @@ These are fixed. Not up for debate mid-project to avoid scope drift and hardware
 | Parsing | `beautifulsoup4` — HTML cleaning, table→Markdown, section extraction + Item 8 cross-ref | ✅ Done (`retrieval/parse.py`) |
 | Chunking | Recursive structure-aware splitter (1500-char target, 200-char overlap, 3,504 chunks) | ✅ Done (`retrieval/chunk.py`) |
 | Embeddings | `BAAI/bge-small-en-v1.5` (384-dim, FastBertEmbedder pure NumPy execution) | ✅ Done (`retrieval/embed.py`) |
-| Vector DB | **Qdrant Cloud** (3,504 vectors across 6 companies, payload indices: ticker/year/section) | ✅ Indexed (`retrieval/index.py`) |
+| Vector DB | **Qdrant Cloud** + local embedded Qdrant fallback (`data/processed/qdrant_db`, 3,504 vectors, payload indices: ticker/year/section) | ✅ Indexed (`retrieval/index.py`) |
 | Retrieval API | `retrieve()` + `format_context_for_prompt()` | ✅ Done (`retrieval/search.py`) |
 | Sparse retrieval | `rank-bm25` (hybrid BM25Okapi + Reciprocal Rank Fusion) | ✅ Done (`retrieval/hybrid.py`) |
 | Reranker | `cross-encoder/ms-marco-MiniLM-L-6-v2` (`FastCrossEncoder` NumPy/safetensors) | ✅ Done (`retrieval/rerank.py`) |
 | Naive baseline | Fixed 2048-char windows (1,641 chunks), brute-force NumPy cosine, benchmarked on 10 queries | ✅ Done (`eval/naive_baseline.py`) |
-| LLM prompt layer | `generation/prompt_templates.py` (citation-enforced + refusal, Llama 3.2 chat format) | ✅ Done (`generation/`) |
+| LLM prompt layer | `generation/prompt_templates.py` (citation-enforced + conversational history + refusal, Llama 3.2 chat format) | ✅ Done (`generation/`) |
 | Fine-tuning dataset | `generation/build_finetune_dataset.py` (virattt/financial-qa-10K primary + synthetic fallback, leak-guarded) | ✅ Done (`generation/`) |
 | LLM | Llama 3.2 3B Instruct | ✅ Locked (`unsloth/Llama-3.2-3B-Instruct`) |
 | Fine-tuning | QLoRA via Unsloth + `peft` | ✅ Trained on Colab T4 (rank 16, alpha 32, lr 2e-4, 71 steps, final eval loss 0.4136); adapter saved at `generation/checkpoints/lora_adapter` |
-| Deployment inference | GGUF 4-bit via `llama.cpp` | ✅ Merged & quantized to Q4_K_M (`generation/checkpoints/gguf/finsight-llama-3.2-3b-q4_k_m.gguf`, 2.02 GB) |
-| API | FastAPI (stub endpoints / real integration) | ✅ Done (Jay) |
-| Experiment tracking | MLflow self-hosted (pending J-3) | ⬜ Jay |
-| Containerization | Docker + docker-compose | ✅ Done (Jay) |
-| CI/CD | GitHub Actions | ⬜ Jay |
-| Demo UI | Minimal Streamlit test UI (`demo/app.py`) | ✅ Base test UI (frontend base) |
+| Deployment inference | Local **Ollama** (`finsight-llama3:latest` Q4_K_M GGUF, GPU-accelerated + streaming) / `llama-cpp-python` / `domain_synthesis` fallback | ✅ Done (`generation/inference.py`) |
+| API & Monitoring | FastAPI (`/health`, `/metadata`, `/retrieve`, `/query`, `/metrics` telemetry middleware) | ✅ Done (`api/main.py` — Jay J-4/J-7) |
+| Experiment tracking | MLflow self-hosted (SQLite `sqlite:///mlflow.db`, `scripts/mlflow_replay.py`, Docker UI) | ✅ Done (`eval/benchmark.py` — Jay J-3) |
+| Containerization | Docker + docker-compose (`api/Dockerfile`, `docker-compose.yml`) | ✅ Done (Jay J-2/J-6) |
+| CI/CD | GitHub Actions (`.github/workflows/ci.yml` — compile + pytest) | ✅ Done |
+| Interactive Web UI | ChatGPT-style Streamlit app (`demo/app.py`) + SQLite auth/sessions (`demo/auth_store.py`), split-screen login, `docs/FinSight_Logo.png`, token streaming, multi-turn memory, multi-company retrieval | ✅ Done (`demo/`) |
 
 ---
 
@@ -269,15 +269,15 @@ These are fixed. Not up for debate mid-project to avoid scope drift and hardware
 - [x] **D-2:** Citation-enforced prompt templates — `generation/prompt_templates.py` (Llama 3.2 chat format, `[SOURCE N]` enforcement, explicit refusal, shared source-header contract)
 - [x] **D-3:** QLoRA training harness — `generation/train_lora.py` (Unsloth primary + transformers/peft fallback, 4-bit, dry-run mode, run-config logging)
 - [x] **D-4:** GGUF export harness — `generation/quantize_gguf.py` (LoRA merge + llama.cpp f16→Q4_K_M, dry-run mode)
-- [ ] **D-3 run:** Execute QLoRA fine-tuning on free-tier T4 (record config/metrics)
-- [ ] **D-4 run:** Merge + export GGUF Q4_K_M after adapter exists
-- [ ] Fine-tuned generation module + benchmark (Dhruv)
-- [ ] Full integrated system + comparative evaluation matrix (Phase 3)
-- [ ] Error analysis report (Phase 3)
-- [ ] Deployed/deployable containerized system (Phase 4)
-- [ ] Demo — video or live (Phase 4)
-- [ ] Final academic report (Phase 5)
-- [ ] Portfolio-ready GitHub repo (Phase 5)
+- [x] **D-3 run:** Executed QLoRA fine-tuning on Colab Tesla T4 (71 steps, eval loss 0.4136, adapter at `generation/checkpoints/lora_adapter/`)
+- [x] **D-4 run:** Merged + exported GGUF Q4_K_M (`finsight-llama-3.2-3b-q4_k_m.gguf`, 2.02 GB) and hosted locally in Ollama as `finsight-llama3:latest`
+- [x] **J-3:** MLflow experiment tracking (`sqlite:///mlflow.db`, `scripts/mlflow_replay.py`, Docker service, 17 unit tests)
+- [x] **J-4:** Full FastAPI integration (`api/main.py` wiring `FinSightRetriever` + `FinSightGenerator`)
+- [x] **J-5:** Full comparative evaluation matrix across 5 configurations (`eval/j5_comparative_eval.py`, `evaluation/results/j5_comparative_matrix.json`)
+- [x] **N/D-1:** Error analysis report (`eval/error_analysis.py`, `evaluation/results/nd1_error_analysis.json`)
+- [x] **J-6 & J-7:** CPU latency profiling (`scripts/profile_latency.py`, `evaluation/results/j6_latency_profile.json`) + `/metrics` live telemetry endpoint
+- [x] **Interactive Chatbot & Auth UI:** `demo/app.py` + `demo/auth_store.py` (split-screen login, `docs/FinSight_Logo.png`, live token streaming, multi-turn memory, query rewriting, multi-company retrieval, unsupported-entity guard)
+- [x] **A-1 / A-2 / A-3:** `docs/ARCHITECTURE_AND_API.md`, `docs/ACADEMIC_REPORT.md`, and `README.md` completed
 
 ---
 
@@ -285,17 +285,19 @@ These are fixed. Not up for debate mid-project to avoid scope drift and hardware
 
 ```
 finsight/
-├── data/                    # Raw + processed SEC filings
-├── retrieval/               # Nilay: chunking, embeddings, vector DB, hybrid search, reranking
-├── generation/              # Dhruv: prompt templates, fine-tuning scripts, model checkpoints
-├── api/                     # Jay: FastAPI app, Docker configs, health checks
-├── eval/                    # Evaluation harness, benchmark QA pairs, metric scripts
-├── experiments/             # MLflow/W&B experiment logs
-├── demo/                    # Streamlit/Gradio frontend
-├── docs/                    # Architecture diagrams, API docs, setup guides, handoff contracts
-├── .github/workflows/       # CI/CD pipelines (GitHub Actions)
-├── .env.example             # Template for required environment variables (Qdrant, SEC EDGAR)
-├── docker-compose.yml
+├── data/                    # Raw + processed SEC filings, embedded Qdrant DB, SQLite user/chat DB
+├── retrieval/               # Nilay: parsing, chunking, embeddings, Qdrant index, hybrid BM25+RRF, reranking
+├── generation/              # Dhruv + Nilay: prompt templates, dataset builder, LoRA/GGUF, inference & streaming
+├── api/                     # Jay: FastAPI app (/health, /metadata, /retrieve, /query, /metrics), Dockerfile
+├── eval/                    # Benchmark, naive baseline, J-5 comparative matrix, N/D-1 error analysis
+├── evaluation/              # Benchmark dataset (questions.json) and saved JSON evaluation results
+├── demo/                    # Streamlit ChatGPT-style UI (demo/app.py) + SQLite auth store (demo/auth_store.py)
+├── docs/                    # Architecture & API docs, academic report, task breakdown, FinSight_Logo.png
+├── scripts/                 # Data/dataset download, MLflow replay, latency profiling utilities
+├── tests/                   # Pytest unit & integration test suite (69 passing, 1 skipped)
+├── .github/workflows/       # CI pipeline (ci.yml)
+├── .env.example             # Environment variable template
+├── docker-compose.yml       # API + MLflow multi-service orchestration
 ├── requirements.txt
 ├── README.md
 └── brain.md                 # ← This file
@@ -360,6 +362,16 @@ finsight/
 | 2026-10-05 | **Repo hygiene + base UI:** Added `LICENSE` (MIT), GitHub Actions CI (`.github/workflows/ci.yml` — unit tests + byte-compile), minimal Streamlit test UI (`demo/app.py`), `tests/` suite + `conftest.py`, and `MASTER_PROMPT.md` runbook for the GPU execution handoff. Aligned README to the 6-company corpus scope and corrected stale paths/vector counts in `docs/HANDOFF_DHRUV.md`. | Dhruv |
 | 2026-10-05 | **D-3 QLoRA fine-tuning run completed:** Trained Llama 3.2 3B Instruct on Colab Tesla T4 GPU via Unsloth (r=16, alpha=32, lr=2e-4, 1 epoch, 71 steps, batch size 2 x 4 grad accum = 8, 24.3M trainable params). Final training loss dropped from 2.3516 to 0.4042; validation eval_loss reached 0.4136. Trained LoRA adapter extracted and placed at `generation/checkpoints/lora_adapter/`. All 40 unit tests passing. | Dhruv + Nilay |
 | 2026-10-05 | **D-4 GGUF 4-bit export completed:** Merged fine-tuned LoRA adapter into base model (`unsloth/Llama-3.2-3B-Instruct`), compiled `llama.cpp`, and quantized to Q4_K_M. Resulting production artifact `finsight-llama-3.2-3b-q4_k_m.gguf` (2,019,377,280 bytes / 2.02 GB) placed at `generation/checkpoints/gguf/` for CPU inference. Phase 2 Generation layer is complete. Cleaned up temporary `MASTER_PROMPT.md`. | Dhruv + Nilay |
+| 2026-10-07 | Tracked `data/processed/chunks.json` for hybrid BM25/generation reproducibility; added serving/UI dependencies (`streamlit`, `fastapi`, `uvicorn`, `pydantic`) to `requirements.txt` and cleaned up obsolete handoff docs. | Nilay |
+| 2026-11-11 | **J-3 complete:** Integrated MLflow experiment tracking (`sqlite:///mlflow.db`) into `eval/benchmark.py`, added `scripts/mlflow_replay.py`, MLflow Docker service, and 17 unit tests in `tests/test_mlflow_tracking.py`. | Jay |
+| 2026-11-12 | **Phase 3 & 4 core complete (J-4, J-5, N/D-1, J-6, J-7, A-1..A-3):** Added automatic local embedded Qdrant fallback (`data/processed/qdrant_db`); wired real `FinSightRetriever` + `FinSightGenerator` into `api/main.py` (`J-4`) and `/metrics` telemetry (`J-7`); ran 100-question 5-config J-5 matrix (`Full FinSight System`: HR@1 82.0%, HR@5 94.0%, MRR 0.8683, Citation 100.0%, Faithfulness 1.0, p95 3,836.8 ms); completed N/D-1 error analysis (retrieval misses cut from 66% Naive to 6%) and J-6 CPU latency profile; authored `docs/ARCHITECTURE_AND_API.md` (`A-1`), `docs/ACADEMIC_REPORT.md` (`A-2`), and updated `README.md` (`A-3`). | Jay + Nilay + Dhruv |
+| 2026-11-12 | Built initial conversational Streamlit UI (`demo/app.py`) with citation badges, company/year auto-filters, SQLite user authentication + multi-session persistence (`demo/auth_store.py`, seeded demo account `demo@finsight.ai`), and `tests/test_auth_store.py`. | Nilay + Antigravity |
+| 2026-11-13 | Upgraded `demo/app.py` to a clean ChatGPT-style interface (removed Streamlit deploy chrome, fixed excerpt spacing, added grounded domain synthesis fallback and strict refusal gating in `generation/inference.py`). | Nilay + Antigravity |
+| 2026-11-14 | Marked all Phases 0–5 complete in `docs/finsight-task-breakdown.md`; removed feedback thumbs for cleaner chat UX. | Nilay + Antigravity |
+| 2026-11-28 | **Local Ollama + Brand Login UI:** Connected `FinSightGenerator` to local GPU-accelerated Ollama (`finsight-llama3:latest` primary over `llama_cpp` and `domain_synthesis`) with query classification; added Markdown-to-HTML source tables, SEC TOC/boilerplate/`/s/` signature cleanup, and short-answer expansion; implemented split-screen login page (`_render_auth`) and integrated official `docs/FinSight_Logo.png` across favicon, login, sidebar, and chat avatars; added `Report_Format_Development/` to `.gitignore`. | Nilay + Antigravity |
+| 2026-11-29 | **Chat UI Merge + Conversation Memory:** Merged `origin/jay` (`6fed4ff` authenticated dark-theme polish, user avatar card, ticker pills, 2-row starter prompt cards; `89b16b0` optional `faiss-cpu` comment); locked login viewport cleanly to `100vh`; added multi-turn conversation memory and query rewriting (`build_messages_with_history`, `build_prompt_with_history`, `rewrite_with_context`, `_get_fresh_generator`) + `tests/test_conversation_memory.py` (`64 passed, 1 skipped`). | Jay + Nilay + Antigravity |
+| 2026-12-02 | **Real-Time Interactive Chat, Streaming & Entity Isolation:** Added Ollama token streaming (`_stream_ollama`, `stream_generate`, `stream_general_finance`), LLM-assisted `route_interactive()`, multi-company balanced retrieval (`extract_tickers_and_year`, `_scope_query_for_ticker`, `_retrieve_balanced`), Item 1 overview search (`prepare_rag_search`), self-inquiry replies, `mtime`-based backend hot-reload, and strict unsupported-entity gating (`_detect_unsupported_entity`, `_detect_unsupported_entity_llm`, `format_scope_refusal`) so external companies (e.g., Swiggy, Zomato) or unrelated prompts never inherit prior company context. Suite expanded to **69 passed, 1 skipped**. | Nilay + Antigravity |
+| 2026-12-02 | Updated `brain.md` with all milestones, architecture updates, and commits from `2026-10-07` through `2026-12-02` (`5d6da41`). | Nilay + Antigravity |
 
 
 
