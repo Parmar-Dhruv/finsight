@@ -106,3 +106,23 @@ def test_self_inquiry_and_company_overview_routing():
     assert sec2 is None
     assert rq2 == "What was Amazon's revenue in 2024?"
 
+
+def test_unsupported_entity_never_inherits_prior_company_context():
+    history = [
+        {"role": "user", "content": "What were Apple's total net sales in FY2024?"},
+        {"role": "assistant", "content": "Apple reported $391,035 million [SOURCE 1]."},
+    ]
+    assert FinSightGenerator.classify_query("Tell me the 2023 swiggy's shares", history) == "refuse"
+    assert FinSightGenerator.classify_query("What about Zepto's 2024 revenue?", history) == "refuse"
+    assert FinSightGenerator.classify_query("Who won the world cup?", history) == "refuse"
+    # Valid follow-ups MUST still work!
+    assert FinSightGenerator.classify_query("I am talking about shares not value", history) == "rag"
+    assert FinSightGenerator.classify_query("What about in 2023?", history) == "rag"
+
+    gen = FinSightGenerator.__new__(FinSightGenerator)
+    gen.backend = "domain_synthesis"
+    gen.ollama_model = None
+    gen.llm = None
+    assert "Apple" not in gen.rewrite_with_context("Tell me the 2023 swiggy's shares", history)
+    assert "Swiggy" in gen.format_scope_refusal("Tell me the 2023 swiggy's shares")
+

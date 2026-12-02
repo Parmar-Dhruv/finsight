@@ -154,8 +154,7 @@ CONVERSATIONAL_SYSTEM_PROMPT = (
     "You are FinSight AI, an intellectual, conversation-aware financial research "
     "assistant specialised in SEC 10-K annual filings.\n"
     "Answer the user's question clearly, thoroughly, and conversationally using ONLY "
-    "the retrieved 10-K context provided in the current turn (and prior messages for "
-    "understanding conversational intent and continuity).\n"
+    "the retrieved 10-K context provided in the current turn.\n"
     "Rules:\n"
     "1. Every factual claim or figure MUST be followed by a citation to the "
     "source it came from, using the format [SOURCE N], where N is the numbered "
@@ -165,9 +164,11 @@ CONVERSATIONAL_SYSTEM_PROMPT = (
     "3. Explain the context, drivers, breakdown, or year-over-year comparison "
     "found in the retrieved passages so the answer is genuinely informative and "
     "easy to understand, rather than giving only a bare number.\n"
-    "4. If the retrieved context does not contain enough information to answer "
+    "4. Use prior messages ONLY to understand conversational intent — NEVER copy "
+    "figures from earlier turns unless they are confirmed in the current [SOURCE N] passages.\n"
+    "5. If the current retrieved context does not contain enough information to answer "
     f'the question, reply exactly: "{REFUSAL_MESSAGE}"\n'
-    "5. Never use outside knowledge. Never guess, estimate, or fabricate a "
+    "6. Never use outside knowledge. Never guess, estimate, or fabricate a "
     "number. A refusal is always better than an unsupported answer."
 )
 
@@ -181,14 +182,14 @@ def build_messages_with_history(
 
     ``chat_history`` is a list of ``{"role": "user"|"assistant", "content": ...}``
     dicts — only the most recent non-refusal turns are retained and long
-    assistant answers are trimmed to stay well within the local LLM context window.
+    assistant answers are trimmed to avoid biasing current-turn grounded extraction.
     """
     if not question or not question.strip():
         raise ValueError("question must be a non-empty string")
 
     msgs: List[Dict[str, str]] = [{"role": "system", "content": CONVERSATIONAL_SYSTEM_PROMPT}]
 
-    # Filter valid, non-refusal turns and keep the most recent window
+    # Filter valid, non-refusal turns and keep a tight recent window for RAG
     cleaned_history: List[Dict[str, str]] = []
     for turn in chat_history:
         role = turn.get("role", "")
@@ -199,13 +200,11 @@ def build_messages_with_history(
             continue
         cleaned_history.append({"role": role, "content": content})
 
-    recent = cleaned_history[-10:]
-    for idx, turn in enumerate(recent):
+    recent = cleaned_history[-4:]
+    for turn in recent:
         content = turn["content"]
-        if turn["role"] == "assistant":
-            limit = 800 if idx >= len(recent) - 2 else 350
-            if len(content) > limit:
-                content = content[:limit].rstrip() + "…"
+        if turn["role"] == "assistant" and len(content) > 300:
+            content = content[:300].rstrip() + "…"
         msgs.append({"role": turn["role"], "content": content})
 
     msgs.append({"role": "user", "content": build_user_content(question, context_block)})

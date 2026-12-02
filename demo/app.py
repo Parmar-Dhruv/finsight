@@ -435,6 +435,7 @@ def _get_fresh_generator():
         or not hasattr(gen, "stream_generate")
         or not hasattr(gen, "extract_tickers_and_year")
         or not hasattr(gen, "prepare_rag_search")
+        or not hasattr(gen, "format_scope_refusal")
     )
     if needs_reload:
         import generation.inference as inf_mod
@@ -1319,11 +1320,10 @@ def _handle_input(
         route = generator.route_interactive(prompt, chat_history=chat_history)
 
         if route == "refuse":
-            from generation.prompt_templates import REFUSAL_MESSAGE
-
-            st.warning(REFUSAL_MESSAGE)
+            refusal_msg = generator.format_scope_refusal(prompt)
+            st.warning(refusal_msg)
             store.add_message(
-                session_id, "assistant", REFUSAL_MESSAGE, metadata={"is_refusal": True}
+                session_id, "assistant", refusal_msg, metadata={"is_refusal": True}
             )
             st.rerun()
             return

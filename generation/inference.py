@@ -65,9 +65,21 @@ _SUPPORTED_COMPANY_PAT = re.compile(
     re.IGNORECASE,
 )
 _UNSUPPORTED_COMPANY_PAT = re.compile(
-    r"\b(tesla|tsla|netflix|nflx|walmart|wmt|amd|intel|intc|oracle|salesforce|ibm|adobe|uber|airbnb|spotify|disney|boeing|ford|toyota|samsung)\b",
+    r"\b(tesla|tsla|netflix|nflx|walmart|wmt|amd|intel|intc|oracle|salesforce|ibm|adobe|uber|airbnb|spotify|disney|boeing|ford|toyota|samsung|swiggy|zomato|flipkart|paytm|reliance|tcs|infosys|wipro|paypal|shopify|stripe|spacex|openai|anthropic|bytedance|palantir|snowflake|zoom|lyft)\b",
     re.IGNORECASE,
 )
+_GENERIC_POSSESSIVE_STEMS = frozenset({
+    "company", "companies", "firm", "firms", "business", "enterprise", "corp",
+    "corporation", "org", "organization", "market", "industry", "sector",
+    "year", "years", "quarter", "quarters", "month", "months", "week", "weeks",
+    "day", "days", "today", "yesterday", "tomorrow", "decade", "period",
+    "it", "that", "this", "what", "who", "there", "here", "one", "someone",
+    "everyone", "anyone", "nobody", "let", "investor", "investors",
+    "shareholder", "shareholders", "stockholder", "stockholders", "stock",
+    "management", "board", "ceo", "cfo", "competitor", "competitors",
+    "customer", "customers", "supplier", "suppliers", "partner", "partners",
+    "government", "sec", "fed", "bank", "world", "nation", "country",
+})
 _FINANCE_TOPIC_PAT = re.compile(
     r"\b(10-?k|10-?q|sec|filings?|finance|financials?|revenues?|sales|income|profits?|loss(?:es)?|margins?|ebitda|eps|capex|capital\s+expenditures?|working\s+capital|capital\s+structure|cost\s+of\s+capital|assets?|liabilit(?:y|ies)|equity|debts?|cash\s*flow|cash|balance\s*sheet|income\s*statement|dividends?|valuation|p/e|pe\s+ratio|roi|roe|roa|ratios?|risks?|antitrust|segments?|operating|expenses?|costs?|fiscal|accounting|audit|gaap|stocks?|shares?|repurchases?|buybacks?|r&d|research\s+and\s+development|growth|market|earnings|investment|investing|invest|portfolio|etf|mutual\s+fund|bonds?|tax(?:es)?|inflation|interest\s+rates?|gdp|ipo|banking|economy|economic|recession|fed|nasdaq|nyse|compan(?:y|ies))\b",
     re.IGNORECASE,
@@ -264,6 +276,78 @@ class FinSightGenerator:
         return cls._instance
 
     @staticmethod
+    def _detect_unsupported_entity(question: str) -> Optional[str]:
+        """Detect an explicitly named company outside the 6 supported SEC 10-K issuers."""
+        q = (question or "").strip()
+        if not q:
+            return None
+        m = _UNSUPPORTED_COMPANY_PAT.search(q)
+        if m:
+            return m.group(1)
+        # Catch unseen company possessives such as "<Company>'s shares"
+        for pm in re.finditer(r"\b([a-zA-Z][a-zA-Z0-9&.-]{1,30})(?:'s|’s)\b", q):
+            stem = pm.group(1)
+            stem_low = stem.lower()
+            if (
+                stem_low not in _GENERIC_POSSESSIVE_STEMS
+                and not _SUPPORTED_COMPANY_PAT.search(stem)
+                and not _FINANCE_TOPIC_PAT.fullmatch(stem)
+            ):
+                return stem
+        return None
+
+    def _detect_unsupported_entity_llm(self, question: str) -> Optional[str]:
+        """LLM fallback entity gate when a follow-up omits supported company names."""
+        det = self._detect_unsupported_entity(question)
+        if det:
+            return det
+        if self.backend != "ollama" or not self.ollama_model:
+            return None
+        sys_msg = (
+            "You check whether a user message names an external company/brand NOT in the supported list.\n"
+            "Supported companies ONLY: Apple (AAPL), Microsoft (MSFT), Amazon (AMZN), "
+            "Alphabet/Google (GOOGL), Meta/Facebook (META), NVIDIA (NVDA).\n"
+            "Examples:\n"
+            '- "Tell me the 2023 swiggy\'s shares" -> UNSUPPORTED:Swiggy\n'
+            '- "What was zomato revenue in 2023?" -> UNSUPPORTED:Zomato\n'
+            '- "What about their shares?" -> OK\n'
+            '- "I am talking about shares not value" -> OK\n'
+            '- "What about in 2023?" -> OK\n'
+            '- "What were Apple net sales in 2023?" -> OK\n'
+            "Output ONLY 'UNSUPPORTED:<company>' if another company is named, otherwise 'OK'."
+        )
+        prompt = render_chat(
+            [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": f"Message: {question.strip()}\nResult:"},
+            ],
+            add_generation_prompt=True,
+        )
+        try:
+            out = self._call_ollama(prompt, max_tokens=20, temperature=0.0)
+            first = out.splitlines()[0].strip() if out else ""
+            if first.upper().startswith("UNSUPPORTED:"):
+                name = first.split(":", 1)[1].strip()
+                if name and not _SUPPORTED_COMPANY_PAT.search(name):
+                    return name
+        except Exception as exc:
+            logger.warning(f"LLM entity gate failed ({exc}).")
+        return None
+
+    def format_scope_refusal(self, question: str) -> str:
+        """Returns a clear, interactive explanation when an unsupported company is queried."""
+        entity = self._detect_unsupported_entity(question) or getattr(self, "_last_unsupported_entity", None)
+        if entity:
+            label = entity[:1].upper() + entity[1:] if entity.islower() else entity
+            return (
+                f"I don't have SEC Form 10-K filing data for **{label}**.\n\n"
+                "FinSight AI currently covers FY2023–FY2024 Form 10-K filings for six companies: "
+                "**Apple (AAPL)**, **Microsoft (MSFT)**, **Amazon (AMZN)**, **Alphabet (GOOGL)**, "
+                "**Meta (META)**, and **NVIDIA (NVDA)**."
+            )
+        return REFUSAL_MESSAGE
+
+    @staticmethod
     def classify_query(question: str, chat_history: Sequence[Dict[str, str]] = ()) -> str:
         """
         Routes a user message into one of:
@@ -275,7 +359,7 @@ class FinSightGenerator:
         q_s = (question or "").strip()
         if not q_s:
             return "refuse"
-        if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
+        if FinSightGenerator._detect_unsupported_entity(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
             return "refuse"
 
         has_company = bool(_SUPPORTED_COMPANY_PAT.search(q_s))
@@ -330,8 +414,7 @@ class FinSightGenerator:
 
         if has_company_ctx and (
             _PRONOUN_OR_FOLLOWUP_PAT.search(q_s)
-            or has_year
-            or has_finance
+            or ((has_year or has_finance) and len(q_s.split()) <= 8)
         ):
             return "rag"
 
@@ -340,11 +423,11 @@ class FinSightGenerator:
                 return "rag"
             return "general_finance"
 
-        # ── Conversation-context fallback for short ambiguous follow-ups ──
-        if chat_history:
-            if has_company_ctx:
+        # ── Ultra-short elliptical follow-up (e.g. "in 2023?") only ──
+        if chat_history and len(q_s.split()) <= 3:
+            if has_company_ctx and has_year:
                 return "rag"
-            if _FINANCE_TOPIC_PAT.search(recent_user_text):
+            if _FINANCE_TOPIC_PAT.search(recent_user_text) and _PRONOUN_OR_FOLLOWUP_PAT.search(q_s):
                 return "general_finance"
 
         return "refuse"
@@ -377,26 +460,50 @@ class FinSightGenerator:
     ) -> str:
         """
         Real-time interactive router: uses fast deterministic classification first,
-        then consults the local LLM for ambiguous conversational messages (unless
-        an unsupported company was explicitly requested).
+        verifies unknown-company boundaries via entity gating, and consults the local
+        LLM for ambiguous conversational messages.
         """
-        base_route = self.classify_query(question, chat_history=chat_history)
+        self._last_unsupported_entity: Optional[str] = None
         q_s = (question or "").strip()
-        if base_route != "refuse" or not q_s:
-            return base_route
-        if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
+        if not q_s:
             return "refuse"
+
+        # 1. Explicit unsupported company check (deterministic)
+        det_unsupported = self._detect_unsupported_entity(q_s)
+        if det_unsupported and not _SUPPORTED_COMPANY_PAT.search(q_s):
+            self._last_unsupported_entity = det_unsupported
+            return "refuse"
+
+        base_route = self.classify_query(q_s, chat_history=chat_history)
+
+        # 2. If routed to RAG without naming a supported company (i.e. inheriting
+        #    company from prior chat), verify the message does NOT name an unseen
+        #    external company (e.g., "swiggy", "zomato", "flipkart").
+        if base_route == "rag" and not _SUPPORTED_COMPANY_PAT.search(q_s):
+            llm_unsupported = self._detect_unsupported_entity_llm(q_s)
+            if llm_unsupported:
+                self._last_unsupported_entity = llm_unsupported
+                return "refuse"
+
+        if base_route != "refuse":
+            return base_route
         if _SELF_INQUIRY_PAT.search(q_s):
             return "general_finance"
         if self.backend != "ollama" or not self.ollama_model:
             return base_route
+
+        # Check LLM entity gate before letting an ambiguous prompt become CHAT
+        llm_unsupported = self._detect_unsupported_entity_llm(q_s)
+        if llm_unsupported:
+            self._last_unsupported_entity = llm_unsupported
+            return "refuse"
 
         sys_msg = (
             "Classify the user's chat message for FinSight AI (an interactive SEC 10-K financial assistant).\n"
             "Reply with ONLY ONE word:\n"
             "- CHAT: greetings, 'tell me about u/you', smalltalk, finance concepts, analysis help, or normal conversation.\n"
             "- RAG: asking for specific facts/numbers from Apple, Microsoft, Amazon, Alphabet, Meta, or NVIDIA 10-K filings.\n"
-            "- REFUSE: ONLY for completely unrelated trivia like weather, sports scores, cooking recipes, or unsupported companies."
+            "- REFUSE: ONLY for completely unrelated trivia (weather, sports scores, cooking recipes) or unsupported companies."
         )
         recent = [
             f"{t.get('role')}: {(t.get('content') or '')[:120]}"
@@ -410,7 +517,7 @@ class FinSightGenerator:
         )
         try:
             label = self._call_ollama(prompt, max_tokens=6, temperature=0.0).upper()
-            if "RAG" in label:
+            if "RAG" in label and _SUPPORTED_COMPANY_PAT.search(q_s):
                 return "rag"
             if "REFUSE" in label:
                 return "refuse"
@@ -425,7 +532,7 @@ class FinSightGenerator:
     def _fallback_rewrite(question: str, chat_history: Sequence[Dict[str, str]]) -> str:
         """Deterministic fallback rewrite carrying forward last company/year when LLM is unavailable."""
         q = question.strip()
-        if _SUPPORTED_COMPANY_PAT.search(q):
+        if _SUPPORTED_COMPANY_PAT.search(q) or FinSightGenerator._detect_unsupported_entity(q):
             return q
         prior_users = " ".join(
             t.get("content", "") for t in chat_history[-6:] if t.get("role") == "user"
@@ -447,18 +554,12 @@ class FinSightGenerator:
         """
         Rewrites a vague or elliptical follow-up question into a fully
         self-contained 10-K search question using prior conversation context.
-
-        Examples:
-          History:  "How much did Apple spend on share repurchases in FY2024?" → "$95B"
-          User:     "I am talking about shares not value"
-          Rewrite:  "What was the number of shares repurchased by Apple in FY2024?"
-
-          History:  "What were Apple's total net sales in FY2024?"
-          User:     "What about Microsoft?"
-          Rewrite:  "What were Microsoft's total net sales in FY2024?"
+        Never overwrites queries that mention a new or unsupported company.
         """
         q = (question or "").strip()
         if not q or not chat_history:
+            return q
+        if self._detect_unsupported_entity(q):
             return q
 
         # Only skip rewriting if the query already names company/companies AND is self-contained
