@@ -373,6 +373,7 @@ finsight/
 | 2026-12-02 | **Real-Time Interactive Chat, Streaming & Entity Isolation:** Added Ollama token streaming (`_stream_ollama`, `stream_generate`, `stream_general_finance`), LLM-assisted `route_interactive()`, multi-company balanced retrieval (`extract_tickers_and_year`, `_scope_query_for_ticker`, `_retrieve_balanced`), Item 1 overview search (`prepare_rag_search`), self-inquiry replies, `mtime`-based backend hot-reload, and strict unsupported-entity gating (`_detect_unsupported_entity`, `_detect_unsupported_entity_llm`, `format_scope_refusal`) so external companies (e.g., Swiggy, Zomato) or unrelated prompts never inherit prior company context. Suite expanded to **69 passed, 1 skipped**. | Nilay + Antigravity |
 | 2026-12-02 | Updated `brain.md` with all milestones, architecture updates, and commits from `2026-10-07` through `2026-12-02` (`5d6da41`). | Nilay + Antigravity |
 | 2026-12-02 | **Repository cleanup (`b040cd4`):** Removed `scripts/test_mlflow.py`, redundant `docs/.gitkeep` & `data/processed/.gitkeep`, empty `eval/benchmark/`, duplicate `data/processed/naive_embeddings_cache.npy`, and `__pycache__`/`.pytest_cache` caches; pinned rule to consult and update `brain.md` after every change (`69 passed, 1 skipped`). | Nilay + Antigravity |
+| 2026-12-02 | Removed unused `experiments/` directory (`experiments/.gitkeep`) and its `.gitignore` entry (MLflow uses `sqlite:///mlflow.db` at root). | Nilay + Antigravity |
 
 
 

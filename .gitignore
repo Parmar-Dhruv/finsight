@@ -78,7 +78,6 @@ data/processed/*
 *.faiss
 *.index
 embeddings/
-experiments/
 
 # ===========================
 # Generation Layer Outputs (D-1)
