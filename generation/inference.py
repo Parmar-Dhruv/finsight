@@ -89,7 +89,15 @@ _PRONOUN_OR_FOLLOWUP_PAT = re.compile(
     re.IGNORECASE,
 )
 _GREETING_PAT = re.compile(
-    r"^\s*(h+i+|h+e+l+o+|h+e+y+|hlo+|yo+|sup+|namaste|greetings|good\s*(morning|afternoon|evening|night)|how\s+are\s+you|what'?s\s+up|who\s+are\s+you|what\s+(?:are|can)\s+you\s+(?:do|help)|help)\b",
+    r"^\s*(h+i+|h+e+l+o+|h+e+y+|hlo+|yo+|sup+|namaste|greetings|good\s*(morning|afternoon|evening|night)|how\s+are\s+(?:u|you)|what'?s\s+up|who\s+(?:are|r)\s+(?:u|you)|what\s+(?:are|can|do)\s+(?:u|you)\s*(?:do|help)?|help)\b",
+    re.IGNORECASE,
+)
+_SELF_INQUIRY_PAT = re.compile(
+    r"\b(?:tell\s+me\s+about\s+(?:u|you|yourself)|about\s+(?:u|you|yourself)|who\s+(?:are|r)\s+(?:u|you)|introduce\s+yourself|your\s+(?:features|capabilities|purpose|role))\b",
+    re.IGNORECASE,
+)
+_COMPANY_OVERVIEW_PAT = re.compile(
+    r"^\s*(?:what\s+is|who\s+is|tell\s+me\s+about|give\s+(?:me\s+)?an?\s+overview\s+of|overview\s+of|describe|what\s+does)\b",
     re.IGNORECASE,
 )
 _THANKS_PAT = re.compile(
@@ -285,6 +293,10 @@ class FinSightGenerator:
         if has_company:
             return "rag"
 
+        # ── Assistant self-inquiry ("Tell me about U ?", "Who are you?") ──
+        if _SELF_INQUIRY_PAT.search(q_s):
+            return "greeting"
+
         # ── Interactive planning / coaching / presentation help without a 10-K lookup ──
         if _CONTEXT_REASONING_PAT.search(q_s) and not has_year:
             return "general_finance"
@@ -337,6 +349,29 @@ class FinSightGenerator:
 
         return "refuse"
 
+    @staticmethod
+    def prepare_rag_search(query: str) -> Tuple[str, Optional[str]]:
+        """
+        Enriches broad company-overview questions (e.g., "What is amazon",
+        "Tell me about Apple") so hybrid search hits Item 1 Business Overview
+        instead of random legal footnotes. Returns (search_query, section_hint).
+        """
+        q = (query or "").strip()
+        if (
+            _SUPPORTED_COMPANY_PAT.search(q)
+            and _COMPANY_OVERVIEW_PAT.search(q)
+            and not re.search(
+                r"\b(revenues?|sales|income|profit|margins?|capex|capital\s+expenditures?|shares?|repurchases?|debt|cash|assets?|risks?|lawsuits?|segments?)\b",
+                q,
+                re.IGNORECASE,
+            )
+        ):
+            return (
+                f"{q} business overview products services segments operations",
+                "item_1",
+            )
+        return q, None
+
     def route_interactive(
         self, question: str, chat_history: Sequence[Dict[str, str]] = ()
     ) -> str:
@@ -351,16 +386,17 @@ class FinSightGenerator:
             return base_route
         if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
             return "refuse"
+        if _SELF_INQUIRY_PAT.search(q_s):
+            return "general_finance"
         if self.backend != "ollama" or not self.ollama_model:
             return base_route
 
         sys_msg = (
-            "Classify the user's chat message for FinSight AI (an SEC 10-K financial assistant "
-            "for Apple, Microsoft, Amazon, Alphabet, Meta, and NVIDIA).\n"
+            "Classify the user's chat message for FinSight AI (an interactive SEC 10-K financial assistant).\n"
             "Reply with ONLY ONE word:\n"
-            "- RAG: if asking for specific facts/numbers from a company's 10-K filing.\n"
-            "- CHAT: if greeting, chitchat, finance concepts, presentation/analysis help, or conversational interaction.\n"
-            "- REFUSE: if asking for real-time non-financial trivia (weather, sports, cooking, unrelated companies)."
+            "- CHAT: greetings, 'tell me about u/you', smalltalk, finance concepts, analysis help, or normal conversation.\n"
+            "- RAG: asking for specific facts/numbers from Apple, Microsoft, Amazon, Alphabet, Meta, or NVIDIA 10-K filings.\n"
+            "- REFUSE: ONLY for completely unrelated trivia like weather, sports scores, cooking recipes, or unsupported companies."
         )
         recent = [
             f"{t.get('role')}: {(t.get('content') or '')[:120]}"
@@ -376,8 +412,9 @@ class FinSightGenerator:
             label = self._call_ollama(prompt, max_tokens=6, temperature=0.0).upper()
             if "RAG" in label:
                 return "rag"
-            if "CHAT" in label:
-                return "general_finance"
+            if "REFUSE" in label:
+                return "refuse"
+            return "general_finance"
         except Exception as exc:
             logger.warning(f"Interactive LLM route check failed ({exc}).")
         return base_route
@@ -436,7 +473,12 @@ class FinSightGenerator:
         )
         is_self_contained = (
             bool(orig_tickers)
-            and (len(orig_tickers) >= 2 or len(q.split()) >= 6 or bool(_FINANCE_TOPIC_PAT.search(q)))
+            and (
+                len(orig_tickers) >= 2
+                or len(q.split()) >= 6
+                or bool(_FINANCE_TOPIC_PAT.search(q))
+                or bool(_COMPANY_OVERVIEW_PAT.search(q))
+            )
             and not has_anaphora
         )
         if is_self_contained:
@@ -554,7 +596,20 @@ class FinSightGenerator:
                     content = content[:limit].rstrip() + "…"
             messages.append({"role": turn["role"], "content": content})
 
-        messages.append({"role": "user", "content": question.strip()})
+        q_clean = question.strip()
+        if _SELF_INQUIRY_PAT.search(q_clean):
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"{q_clean}\n"
+                        "(Note: The user is asking you to introduce yourself as FinSight AI — "
+                        "explain who you are, what SEC 10-K filings and companies you cover, and how you can help interactively.)"
+                    ),
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": q_clean})
         return render_chat(messages, add_generation_prompt=True)
 
     @staticmethod
@@ -570,6 +625,12 @@ class FinSightGenerator:
                 "- **Comparisons, Explanations & Follow-ups** — ask follow-up questions, clarify metrics, or explore finance concepts naturally."
             )
         return None
+
+    @staticmethod
+    def _clean_general_markdown(text: str) -> str:
+        """Remove stray ASCII horizontal rules (====) that Markdown renders as huge H1 headings."""
+        cleaned = re.sub(r"(?m)^\s*={3,}\s*$", "", text or "")
+        return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
     def generate_general_finance(
         self,
@@ -595,6 +656,7 @@ class FinSightGenerator:
             except Exception as exc:
                 logger.warning(f"Ollama general inference failed ({exc}).")
 
+        answer = self._clean_general_markdown(answer)
         if not answer:
             answer = self._offline_general_fallback(q_clean) or REFUSAL_MESSAGE
 
@@ -631,7 +693,7 @@ class FinSightGenerator:
             except Exception as exc:
                 logger.warning(f"Ollama general streaming failed ({exc}).")
 
-        answer = "".join(parts).strip()
+        answer = self._clean_general_markdown("".join(parts))
         if not answer:
             res = self.generate_general_finance(
                 q_clean, max_tokens=max_tokens, temperature=temperature, chat_history=chat_history

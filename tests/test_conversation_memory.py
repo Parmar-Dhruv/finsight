@@ -94,3 +94,15 @@ def test_rewrite_preserves_self_contained_multi_company_query():
     q = "Compare Meta and NVIDIA's revenue in FY2024"
     assert gen.rewrite_with_context(q, history) == q
 
+
+def test_self_inquiry_and_company_overview_routing():
+    assert FinSightGenerator.classify_query("Tell me about U ?") == "greeting"
+    assert FinSightGenerator.classify_query("Who are u?") == "greeting"
+    assert FinSightGenerator.classify_query("What is amazon") == "rag"
+    rq, sec = FinSightGenerator.prepare_rag_search("What is amazon")
+    assert sec == "item_1"
+    assert "business overview" in rq
+    rq2, sec2 = FinSightGenerator.prepare_rag_search("What was Amazon's revenue in 2024?")
+    assert sec2 is None
+    assert rq2 == "What was Amazon's revenue in 2024?"
+

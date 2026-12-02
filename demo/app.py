@@ -410,22 +410,33 @@ def _get_generator():
     return FinSightGenerator.get_instance()
 
 
+_LOADED_BACKEND_MTIME: float = 0.0
+
+
 def _get_fresh_generator():
-    """Return cached FinSightGenerator, hot-reloading backend modules if stale."""
+    """Return cached FinSightGenerator, auto-reloading whenever backend files change."""
+    global _LOADED_BACKEND_MTIME
     import importlib
     import inspect
+
+    inf_path = ROOT / "generation" / "inference.py"
+    pt_path = ROOT / "generation" / "prompt_templates.py"
+    disk_mtime = max(inf_path.stat().st_mtime, pt_path.stat().st_mtime)
 
     gen = _get_generator()
     sig_cls = inspect.signature(gen.classify_query).parameters
     sig_gen = inspect.signature(gen.generate).parameters
-    if (
-        "chat_history" not in sig_cls
+    needs_reload = (
+        (_LOADED_BACKEND_MTIME and disk_mtime > _LOADED_BACKEND_MTIME)
+        or "chat_history" not in sig_cls
         or "conversational" not in sig_gen
         or not hasattr(gen, "rewrite_with_context")
         or not hasattr(gen, "route_interactive")
         or not hasattr(gen, "stream_generate")
         or not hasattr(gen, "extract_tickers_and_year")
-    ):
+        or not hasattr(gen, "prepare_rag_search")
+    )
+    if needs_reload:
         import generation.inference as inf_mod
         import generation.prompt_templates as pt_mod
 
@@ -434,6 +445,7 @@ def _get_fresh_generator():
         inf_mod.FinSightGenerator._instance = None
         _get_generator.clear()
         gen = _get_generator()
+    _LOADED_BACKEND_MTIME = disk_mtime
     return gen
 
 
@@ -1189,6 +1201,7 @@ def _retrieve_balanced(
     search_query: str,
     tickers: List[str],
     fiscal_year: Optional[int],
+    section: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Retrieve chunks across single, multi-company, or open-corpus queries."""
     if len(tickers) > 1:
@@ -1201,15 +1214,17 @@ def _retrieve_balanced(
                 k=k_each,
                 ticker=t,
                 fiscal_year=fiscal_year,
+                section=section,
                 hybrid=True,
                 rerank=False,
             )
-            if not t_chunks and fiscal_year is not None:
+            if not t_chunks and (fiscal_year is not None or section is not None):
                 t_chunks = retriever.retrieve(
                     query=sub_q,
                     k=k_each,
                     ticker=t,
                     fiscal_year=None,
+                    section=None,
                     hybrid=True,
                     rerank=False,
                 )
@@ -1235,15 +1250,17 @@ def _retrieve_balanced(
         k=top_k,
         ticker=single_ticker,
         fiscal_year=fiscal_year,
+        section=section,
         hybrid=True,
         rerank=False,
     )
-    if not chunks and fiscal_year is not None:
+    if not chunks and (fiscal_year is not None or section is not None):
         chunks = retriever.retrieve(
             query=search_query,
             k=top_k,
             ticker=single_ticker,
             fiscal_year=None,
+            section=None,
             hybrid=True,
             rerank=False,
         )
@@ -1332,11 +1349,14 @@ def _handle_input(
             search_query = generator.rewrite_with_context(
                 prompt, chat_history=chat_history
             )
+            retrieval_query, section_hint = generator.prepare_rag_search(search_query)
             tickers, fiscal_year = generator.extract_tickers_and_year(search_query)
 
             try:
                 retriever = _get_retriever()
-                chunks = _retrieve_balanced(retriever, search_query, tickers, fiscal_year)
+                chunks = _retrieve_balanced(
+                    retriever, retrieval_query, tickers, fiscal_year, section=section_hint
+                )
             except Exception as exc:
                 err = f"Sorry, I encountered a retrieval error: {exc}"
                 st.error(err)
