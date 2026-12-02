@@ -52,3 +52,45 @@ def test_fallback_rewrite_carries_company_and_year():
     rewritten = FinSightGenerator._fallback_rewrite("I am talking about shares not value", history)
     assert "Apple" in rewritten
     assert "2024" in rewritten
+
+
+def test_classify_query_handles_greeting_prefixes_and_interactive_reasoning():
+    history = [
+        {"role": "user", "content": "What was Apple's net sales in FY2024?"},
+        {"role": "assistant", "content": "Apple reported $391.0B in FY2024 [SOURCE 1]."},
+        {"role": "user", "content": "What about Microsoft?"},
+        {"role": "assistant", "content": "Microsoft reported $245.1B in FY2024 [SOURCE 1]."},
+    ]
+    assert FinSightGenerator.classify_query("Hi, what was Apple's revenue in 2024?") == "rag"
+    assert FinSightGenerator.classify_query("Okay, what about Amazon?", history) == "rag"
+    assert FinSightGenerator.classify_query("What is the difference between those two numbers?", history) == "general_finance"
+    assert FinSightGenerator.classify_query("Help me prepare a presentation on big tech margins") == "general_finance"
+    assert FinSightGenerator.classify_query("Hello!") == "greeting"
+
+
+def test_extract_tickers_and_year_supports_multi_company():
+    tickers, year = FinSightGenerator.extract_tickers_and_year(
+        "Compare Apple and Microsoft revenue in FY2024"
+    )
+    assert tickers == ["AAPL", "MSFT"]
+    assert year == 2024
+
+    tickers2, year2 = FinSightGenerator.extract_tickers_and_year(
+        "Compare NVIDIA in 2023 and 2024"
+    )
+    assert tickers2 == ["NVDA"]
+    assert year2 is None
+
+
+def test_rewrite_preserves_self_contained_multi_company_query():
+    gen = FinSightGenerator.__new__(FinSightGenerator)
+    gen.backend = "domain_synthesis"
+    gen.ollama_model = None
+    gen.llm = None
+    history = [
+        {"role": "user", "content": "What was Apple's revenue in FY2024?"},
+        {"role": "assistant", "content": "Apple reported $391.0B [SOURCE 1]."},
+    ]
+    q = "Compare Meta and NVIDIA's revenue in FY2024"
+    assert gen.rewrite_with_context(q, history) == q
+

@@ -30,7 +30,7 @@ import re
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 # Ensure project root is importable
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -73,7 +73,11 @@ _FINANCE_TOPIC_PAT = re.compile(
     re.IGNORECASE,
 )
 _META_EXPLAIN_PAT = re.compile(
-    r"\b(explain\s+(?:that|this|it)|simpler?\s+(?:terms?|words?)|plain\s+english|what\s+does\s+(?:that|this|it)\s+mean|break\s+(?:that|this|it)\s+down|summarize\s+(?:that|this|it)|elaborate|rephrase|for\s+a\s+beginner|in\s+detail\s+(?:what|why)\s+that)\b",
+    r"\b(explain\s+(?:that|this|it)|simpler?\s+(?:terms?|words?)|plain\s+english|what\s+does\s+(?:that|this|it)\s+mean|break\s+(?:that|this|it)\s+down|summarize\s+(?:that|this|it|our\s+chat|everything)|recap|elaborate|rephrase|for\s+a\s+beginner|in\s+detail\s+(?:what|why)\s+that)\b",
+    re.IGNORECASE,
+)
+_CONTEXT_REASONING_PAT = re.compile(
+    r"\b(difference\s+between|calculate|compute|percent(?:age)?\s*(?:change|growth|difference)|growth\s+rate|convert\s+(?:that|it|this)|which\s+(?:one|is)\s+(?:higher|lower|better|bigger)|why\s+does\s+(?:that|this|it)\s+matter|is\s+(?:that|this)\s+good|what\s+should\s+(?:i|we)\s+(?:look|check|ask)|help\s+me\s+(?:prepare|understand|analyze)|presentation|report\s+on)\b",
     re.IGNORECASE,
 )
 _CONCEPTUAL_DEF_PAT = re.compile(
@@ -89,8 +93,16 @@ _GREETING_PAT = re.compile(
     re.IGNORECASE,
 )
 _THANKS_PAT = re.compile(
-    r"^\s*(thank(?:s|\s+you)|thx|ty|ok(?:ay)?|nice|great|awesome|cool|bye+)\b",
+    r"^\s*(thank(?:s|\s+you)|thx|ty|ok(?:ay)?|nice|great|awesome|cool|got\s+it|makes\s+sense|bye+)\b",
     re.IGNORECASE,
+)
+_COMPANY_TICKER_MAP: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\b(?:apple|aapl)\b", re.IGNORECASE), "AAPL"),
+    (re.compile(r"\b(?:microsoft|msft)\b", re.IGNORECASE), "MSFT"),
+    (re.compile(r"\b(?:amazon|amzn)\b", re.IGNORECASE), "AMZN"),
+    (re.compile(r"\b(?:alphabet|google|googl)\b", re.IGNORECASE), "GOOGL"),
+    (re.compile(r"\b(?:meta|facebook)\b", re.IGNORECASE), "META"),
+    (re.compile(r"\b(?:nvidia|nvda)\b", re.IGNORECASE), "NVDA"),
 )
 
 
@@ -187,6 +199,54 @@ class FinSightGenerator:
         with urllib.request.urlopen(req, timeout=60) as resp:
             return json.loads(resp.read().decode("utf-8")).get("response", "").strip()
 
+    def _stream_ollama(
+        self, prompt: str, max_tokens: int = 512, temperature: float = 0.1
+    ) -> Iterator[str]:
+        """Streams token strings from local Ollama /api/generate NDJSON endpoint."""
+        payload = {
+            "model": self.ollama_model,
+            "prompt": prompt,
+            "raw": True,
+            "stream": True,
+            "options": {
+                "temperature": temperature,
+                "num_predict": max_tokens,
+                "num_ctx": 4096,
+                "stop": ["<|eot_id|>", "<|end_of_text|>"],
+            },
+        }
+        req = urllib.request.Request(
+            f"{self.ollama_url}/api/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            for raw_line in resp:
+                if not raw_line.strip():
+                    continue
+                obj = json.loads(raw_line.decode("utf-8"))
+                tok = obj.get("response", "")
+                if tok:
+                    yield tok
+                if obj.get("done"):
+                    break
+
+    @staticmethod
+    def extract_tickers_and_year(query: str) -> Tuple[List[str], Optional[int]]:
+        """Extract all mentioned supported company tickers (ordered) and single fiscal year if unambiguous."""
+        q = (query or "").strip()
+        found: List[Tuple[int, str]] = []
+        for pat, ticker in _COMPANY_TICKER_MAP:
+            m = pat.search(q)
+            if m:
+                found.append((m.start(), ticker))
+        found.sort(key=lambda item: item[0])
+        tickers = [t for _, t in found]
+
+        years = set(re.findall(r"(?:fy|fiscal\s*)?(202[234])\b", q, re.IGNORECASE))
+        year = int(next(iter(years))) if len(years) == 1 else None
+        return tickers, year
+
     @classmethod
     def get_instance(
         cls, model_path: Optional[Path] = None
@@ -199,56 +259,72 @@ class FinSightGenerator:
     def classify_query(question: str, chat_history: Sequence[Dict[str, str]] = ()) -> str:
         """
         Routes a user message into one of:
-          - 'greeting'        : Conversational hello / capability inquiry
+          - 'greeting'        : Pure conversational hello / thanks / capability inquiry
           - 'rag'             : Company-specific or fiscal-year 10-K RAG query
-          - 'general_finance' : General finance / accounting / SEC filing explanation
+          - 'general_finance' : General finance, reasoning over prior chat, or interactive guidance
           - 'refuse'          : Unsupported company or non-financial out-of-scope query
         """
         q_s = (question or "").strip()
         if not q_s:
             return "refuse"
-        if (_GREETING_PAT.search(q_s) or _THANKS_PAT.search(q_s)) and len(q_s.split()) <= 10:
-            return "greeting"
         if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
             return "refuse"
 
-        # ── Meta-explanation / simplification of a previous answer ──
-        if chat_history and _META_EXPLAIN_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
+        has_company = bool(_SUPPORTED_COMPANY_PAT.search(q_s))
+        has_finance = bool(_FINANCE_TOPIC_PAT.search(q_s))
+        has_year = bool(re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE))
+
+        # ── Meta-explanation or interactive reasoning over prior turns ──
+        if chat_history and (_META_EXPLAIN_PAT.search(q_s) or _CONTEXT_REASONING_PAT.search(q_s)) and not has_company:
             has_prior_assistant = any(
-                t.get("role") == "assistant" and t.get("content") for t in chat_history[-6:]
+                t.get("role") == "assistant" and t.get("content") for t in chat_history[-8:]
             )
             if has_prior_assistant:
                 return "general_finance"
 
-        if _SUPPORTED_COMPANY_PAT.search(q_s):
+        if has_company:
             return "rag"
+
+        # ── Interactive planning / coaching / presentation help without a 10-K lookup ──
+        if _CONTEXT_REASONING_PAT.search(q_s) and not has_year:
+            return "general_finance"
+
+        # ── Pure conversational greeting/thanks ONLY when no finance question/year is attached ──
+        if (
+            (_GREETING_PAT.search(q_s) or _THANKS_PAT.search(q_s))
+            and len(q_s.split()) <= 10
+            and not has_finance
+            and not has_year
+            and not _PRONOUN_OR_FOLLOWUP_PAT.search(q_s)
+        ):
+            return "greeting"
 
         # ── Pure self-contained conceptual finance question ──
         if (
             _CONCEPTUAL_DEF_PAT.search(q_s)
-            and _FINANCE_TOPIC_PAT.search(q_s)
+            and has_finance
             and not _PRONOUN_OR_FOLLOWUP_PAT.search(q_s)
-            and not re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE)
+            and not has_year
         ):
             return "general_finance"
 
         # ── Active company conversation follow-up detection ──
         recent_user_text = " ".join(
             t.get("content", "")
-            for t in chat_history[-6:]
+            for t in chat_history[-8:]
             if t.get("role") == "user"
         )
         has_company_ctx = bool(_SUPPORTED_COMPANY_PAT.search(recent_user_text))
 
         if has_company_ctx and (
             _PRONOUN_OR_FOLLOWUP_PAT.search(q_s)
-            or re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE)
-            or _FINANCE_TOPIC_PAT.search(q_s)
+            or has_year
+            or has_finance
         ):
             return "rag"
 
-        if _FINANCE_TOPIC_PAT.search(q_s):
-            if re.search(r"\b(202[234]|fy202[234])\b", q_s, re.IGNORECASE):
+        if has_finance:
+            if has_year:
                 return "rag"
             return "general_finance"
 
@@ -260,6 +336,51 @@ class FinSightGenerator:
                 return "general_finance"
 
         return "refuse"
+
+    def route_interactive(
+        self, question: str, chat_history: Sequence[Dict[str, str]] = ()
+    ) -> str:
+        """
+        Real-time interactive router: uses fast deterministic classification first,
+        then consults the local LLM for ambiguous conversational messages (unless
+        an unsupported company was explicitly requested).
+        """
+        base_route = self.classify_query(question, chat_history=chat_history)
+        q_s = (question or "").strip()
+        if base_route != "refuse" or not q_s:
+            return base_route
+        if _UNSUPPORTED_COMPANY_PAT.search(q_s) and not _SUPPORTED_COMPANY_PAT.search(q_s):
+            return "refuse"
+        if self.backend != "ollama" or not self.ollama_model:
+            return base_route
+
+        sys_msg = (
+            "Classify the user's chat message for FinSight AI (an SEC 10-K financial assistant "
+            "for Apple, Microsoft, Amazon, Alphabet, Meta, and NVIDIA).\n"
+            "Reply with ONLY ONE word:\n"
+            "- RAG: if asking for specific facts/numbers from a company's 10-K filing.\n"
+            "- CHAT: if greeting, chitchat, finance concepts, presentation/analysis help, or conversational interaction.\n"
+            "- REFUSE: if asking for real-time non-financial trivia (weather, sports, cooking, unrelated companies)."
+        )
+        recent = [
+            f"{t.get('role')}: {(t.get('content') or '')[:120]}"
+            for t in chat_history[-4:]
+            if t.get("content")
+        ]
+        user_msg = ("\n".join(recent) + "\n" if recent else "") + f"Latest message: {q_s}\nLabel:"
+        prompt = render_chat(
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+            add_generation_prompt=True,
+        )
+        try:
+            label = self._call_ollama(prompt, max_tokens=6, temperature=0.0).upper()
+            if "RAG" in label:
+                return "rag"
+            if "CHAT" in label:
+                return "general_finance"
+        except Exception as exc:
+            logger.warning(f"Interactive LLM route check failed ({exc}).")
+        return base_route
 
     # ── Conversation-aware query rewriting ─────────────────────────────────
 
@@ -303,12 +424,20 @@ class FinSightGenerator:
         if not q or not chat_history:
             return q
 
-        # Only skip rewriting if the query already names a company AND is a complete
-        # standalone question (not a short comparison like "What about Microsoft?").
+        # Only skip rewriting if the query already names company/companies AND is self-contained
+        # (has a metric/topic or 6+ words, and doesn't rely on pronouns like "that/it/same").
+        orig_tickers, _ = self.extract_tickers_and_year(q)
+        has_anaphora = bool(
+            re.search(
+                r"\b(it|its|they|their|them|that|this|those|these|same|previous|above|instead)\b|^\s*(?:what\s+about|how\s+about|and\b)",
+                q,
+                re.IGNORECASE,
+            )
+        )
         is_self_contained = (
-            bool(_SUPPORTED_COMPANY_PAT.search(q))
-            and len(q.split()) >= 6
-            and not _PRONOUN_OR_FOLLOWUP_PAT.search(q)
+            bool(orig_tickers)
+            and (len(orig_tickers) >= 2 or len(q.split()) >= 6 or bool(_FINANCE_TOPIC_PAT.search(q)))
+            and not has_anaphora
         )
         if is_self_contained:
             return q
@@ -377,8 +506,12 @@ class FinSightGenerator:
         rewritten = re.sub(r"^(?:Standalone|Rewritten(?:\s+question)?)\s*:\s*", "", rewritten, flags=re.IGNORECASE)
         rewritten = rewritten.strip().strip('"').strip("'").strip()
 
+        rew_tickers, _ = self.extract_tickers_and_year(rewritten)
+        dropped_company = any(t not in rew_tickers for t in orig_tickers)
+
         if (
             not rewritten
+            or dropped_company
             or len(rewritten) > max(140, len(q) * 5)
             or len(rewritten) < 6
             or rewritten.lower().startswith(("i ", "as ", "sure", "here"))
@@ -388,75 +521,67 @@ class FinSightGenerator:
         logger.info(f"Query rewritten: '{q}' → '{rewritten}'")
         return rewritten
 
-    def generate_general_finance(
-        self,
-        question: str,
-        max_tokens: int = 450,
-        temperature: float = 0.2,
-        chat_history: Sequence[Dict[str, str]] = (),
-    ) -> Dict[str, Any]:
-        """Answers general finance / SEC concept and conversational follow-up questions."""
-        t_start = time.perf_counter()
-        q_clean = (question or "").strip()
-
-        if _THANKS_PAT.search(q_clean) and len(q_clean.split()) <= 10:
-            return {
-                "answer": "You're welcome! Let me know if you have any more questions about SEC 10-K filings or finance.",
-                "sources": [],
-                "citations": [],
-                "has_citation": False,
-                "is_refusal": False,
-                "is_general": True,
-                "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
-                "backend": self.backend,
-            }
-
-        if _GREETING_PAT.search(q_clean) and len(q_clean.split()) <= 10:
-            answer = (
-                "Hello! I'm **FinSight AI**, your financial research assistant.\n\n"
-                "You can ask me:\n"
-                "- **Company SEC 10-K Analysis** (FY2023–FY2024 for **Apple, Microsoft, Amazon, Alphabet, Meta, and NVIDIA**) with verified filing citations.\n"
-                "- **General Finance & Accounting Concepts** (e.g., *SEC 10-K reports, EBITDA, gross vs. operating margin, capital expenditures*)."
-            )
-            return {
-                "answer": answer,
-                "sources": [],
-                "citations": [],
-                "has_citation": False,
-                "is_refusal": False,
-                "is_general": True,
-                "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
-                "backend": self.backend,
-            }
-
+    def _build_general_prompt(
+        self, question: str, chat_history: Sequence[Dict[str, str]] = ()
+    ) -> str:
+        """Builds an interactive, conversation-aware prompt for general finance & real-time chat."""
         sys_msg = (
-            "You are FinSight AI, a knowledgeable, intellectual financial and accounting research assistant. "
-            "Your 10-K knowledge base covers FY2023-FY2024 SEC Form 10-K filings for six companies: "
-            "Apple (AAPL), Microsoft (MSFT), Amazon (AMZN), Alphabet (GOOGL), Meta (META), and NVIDIA (NVDA). "
-            "Explain financial concepts and follow-up questions clearly, accurately, and in plain English "
-            "using clean markdown formatting (bullet points or short paragraphs where helpful). "
-            "Use prior conversation messages to understand what the user is referring to, and do not fabricate new company numbers."
+            "You are FinSight AI, an interactive, friendly, and intellectual financial research assistant.\n"
+            "Your SEC 10-K filing database covers FY2023-FY2024 annual reports for six companies: "
+            "Apple (AAPL), Microsoft (MSFT), Amazon (AMZN), Alphabet (GOOGL), Meta (META), and NVIDIA (NVDA).\n"
+            "Guidelines:\n"
+            "- Engage naturally and helpfully in real-time conversation (greetings, follow-up reasoning, calculations "
+            "from numbers already discussed, explanations in simpler terms, presentation/study prep, and financial concepts).\n"
+            "- Read the full conversation history carefully so you track prior companies, metrics, and user intent.\n"
+            "- Use clean markdown formatting (short paragraphs or bullet points where helpful).\n"
+            "- Never fabricate company 10-K figures. If a user asks for exact unquoted 10-K metrics that haven't been looked up yet, "
+            "offer to check the specific company's 10-K filing (within the 6 covered companies) or ask which company/year they want."
         )
         messages: List[Dict[str, str]] = [{"role": "system", "content": sys_msg}]
 
-        # Inject recent non-refusal conversation history for context continuity
         cleaned = [
             t for t in chat_history
             if t.get("role") in ("user", "assistant")
             and (t.get("content") or "").strip()
             and not (t.get("role") == "assistant" and REFUSAL_MESSAGE in (t.get("content") or ""))
-        ][-6:]
+        ][-10:]
 
         for idx, turn in enumerate(cleaned):
             content = turn["content"].strip()
             if turn["role"] == "assistant":
-                limit = 600 if idx >= len(cleaned) - 2 else 250
+                limit = 800 if idx >= len(cleaned) - 2 else 350
                 if len(content) > limit:
                     content = content[:limit].rstrip() + "…"
             messages.append({"role": turn["role"], "content": content})
 
-        messages.append({"role": "user", "content": q_clean})
-        prompt = render_chat(messages, add_generation_prompt=True)
+        messages.append({"role": "user", "content": question.strip()})
+        return render_chat(messages, add_generation_prompt=True)
+
+    @staticmethod
+    def _offline_general_fallback(q_clean: str) -> Optional[str]:
+        """Fallback greeting/thanks when no local LLM runtime is available."""
+        if _THANKS_PAT.search(q_clean) and len(q_clean.split()) <= 10:
+            return "You're welcome! Let me know what you'd like to explore next in the SEC 10-K filings or finance."
+        if _GREETING_PAT.search(q_clean) and len(q_clean.split()) <= 10:
+            return (
+                "Hello! I'm **FinSight AI**, your interactive financial research assistant.\n\n"
+                "You can ask me:\n"
+                "- **Company SEC 10-K Analysis** (FY2023–FY2024 for **Apple, Microsoft, Amazon, Alphabet, Meta, and NVIDIA**) with verified filing citations.\n"
+                "- **Comparisons, Explanations & Follow-ups** — ask follow-up questions, clarify metrics, or explore finance concepts naturally."
+            )
+        return None
+
+    def generate_general_finance(
+        self,
+        question: str,
+        max_tokens: int = 500,
+        temperature: float = 0.3,
+        chat_history: Sequence[Dict[str, str]] = (),
+    ) -> Dict[str, Any]:
+        """Answers conversational chat, reasoning over history, and general finance questions."""
+        t_start = time.perf_counter()
+        q_clean = (question or "").strip()
+        prompt = self._build_general_prompt(q_clean, chat_history)
 
         answer = ""
         if self.backend == "llama_cpp" and self.llm is not None:
@@ -471,7 +596,7 @@ class FinSightGenerator:
                 logger.warning(f"Ollama general inference failed ({exc}).")
 
         if not answer:
-            answer = REFUSAL_MESSAGE
+            answer = self._offline_general_fallback(q_clean) or REFUSAL_MESSAGE
 
         is_refusal = answer.strip() == REFUSAL_MESSAGE or REFUSAL_MESSAGE in answer
         return {
@@ -485,7 +610,110 @@ class FinSightGenerator:
             "backend": self.backend,
         }
 
+    def stream_general_finance(
+        self,
+        question: str,
+        max_tokens: int = 500,
+        temperature: float = 0.3,
+        chat_history: Sequence[Dict[str, str]] = (),
+    ) -> Iterator[Dict[str, Any]]:
+        """Streaming counterpart to generate_general_finance() yielding token & final events."""
+        t_start = time.perf_counter()
+        q_clean = (question or "").strip()
+        prompt = self._build_general_prompt(q_clean, chat_history)
+
+        parts: List[str] = []
+        if self.backend == "ollama" and self.ollama_model:
+            try:
+                for tok in self._stream_ollama(prompt, max_tokens=max_tokens, temperature=temperature):
+                    parts.append(tok)
+                    yield {"type": "token", "text": tok}
+            except Exception as exc:
+                logger.warning(f"Ollama general streaming failed ({exc}).")
+
+        answer = "".join(parts).strip()
+        if not answer:
+            res = self.generate_general_finance(
+                q_clean, max_tokens=max_tokens, temperature=temperature, chat_history=chat_history
+            )
+            yield {"type": "token", "text": res["answer"]}
+            yield {"type": "final", "result": res}
+            return
+
+        is_refusal = answer == REFUSAL_MESSAGE or REFUSAL_MESSAGE in answer
+        yield {
+            "type": "final",
+            "result": {
+                "answer": answer,
+                "sources": [],
+                "citations": [],
+                "has_citation": False,
+                "is_refusal": is_refusal,
+                "is_general": not is_refusal,
+                "latency_ms": round((time.perf_counter() - t_start) * 1000.0, 2),
+                "backend": self.backend,
+            },
+        }
+
     # ─── Inference with RAG Context ──────────────────────────────────────────
+
+    def _prepare_rag_prompt(
+        self,
+        clean_query: str,
+        chunks: List[Dict[str, Any]],
+        chat_history: Sequence[Dict[str, str]],
+        conversational: bool,
+    ) -> str:
+        """Formats retrieved chunks and conversation history into the RAG prompt."""
+        safe_chunks = []
+        for ch in chunks:
+            ch_copy = dict(ch)
+            if ch_copy.get("score") is None:
+                ch_copy["score"] = 0.0
+            safe_chunks.append(ch_copy)
+        context_block = format_context_block(safe_chunks, max_tokens=1800)
+        if chat_history or conversational:
+            return build_prompt_with_history(clean_query, context_block, chat_history)
+        return build_prompt(clean_query, context_block)
+
+    def _finalize_rag_result(
+        self,
+        answer: str,
+        chunks: List[Dict[str, Any]],
+        prompt: str,
+        t_start: float,
+    ) -> Dict[str, Any]:
+        """Packages finalized RAG answer, citations, source provenance, and telemetry."""
+        elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+        used_citations = re.findall(r"\[SOURCE\s+\d+\]", answer)
+        is_refusal = answer.strip() == REFUSAL_MESSAGE or REFUSAL_MESSAGE in answer
+
+        sources = []
+        if not is_refusal:
+            for idx, chunk in enumerate(chunks, 1):
+                sources.append(
+                    {
+                        "index": idx,
+                        "chunk_id": chunk.get("chunk_id", f"chunk_{idx}"),
+                        "ticker": chunk.get("ticker", ""),
+                        "fiscal_year": chunk.get("fiscal_year", 0),
+                        "section": chunk.get("section", ""),
+                        "score": float(chunk.get("score") if chunk.get("score") is not None else 0.0),
+                        "excerpt": chunk.get("text", "")[:200].replace("\n", " ").strip(),
+                        "text": chunk.get("text", ""),
+                    }
+                )
+
+        return {
+            "answer": answer,
+            "sources": sources,
+            "citations": used_citations,
+            "has_citation": len(used_citations) > 0,
+            "is_refusal": is_refusal,
+            "latency_ms": round(elapsed_ms, 2),
+            "backend": self.backend,
+            "prompt_tokens_est": len(prompt) // 4,
+        }
 
     def generate(
         self,
@@ -499,22 +727,6 @@ class FinSightGenerator:
         """
         Generates an attributed, citation-enforced financial answer given
         retrieved context chunks.
-
-        Parameters:
-            question: Natural language question.
-            context_chunks: Chunks returned from retrieval.search.retrieve().
-            max_tokens: Maximum tokens in generated completion.
-            temperature: Sampling temperature.
-
-        Returns:
-            Dictionary with:
-              - answer: Attributed answer text with [SOURCE N] citations or refusal.
-              - sources: List of source attribution records.
-              - citations: List of source citation tags used (e.g. ['[SOURCE 1]']).
-              - has_citation: bool.
-              - is_refusal: bool.
-              - latency_ms: float.
-              - backend: str ("llama_cpp", "ollama", or "domain_synthesis").
         """
         t_start = time.perf_counter()
 
@@ -545,7 +757,6 @@ class FinSightGenerator:
                 "backend": self.backend,
             }
 
-        # If no context was retrieved, return the canonical refusal immediately
         if not chunks:
             elapsed_ms = (time.perf_counter() - t_start) * 1000.0
             return {
@@ -558,20 +769,8 @@ class FinSightGenerator:
                 "backend": self.backend,
             }
 
-        # Format context into standard prompt structure
-        safe_chunks = []
-        for ch in chunks:
-            ch_copy = dict(ch)
-            if ch_copy.get("score") is None:
-                ch_copy["score"] = 0.0
-            safe_chunks.append(ch_copy)
-        context_block = format_context_block(safe_chunks, max_tokens=1800)
-        if chat_history or conversational:
-            prompt = build_prompt_with_history(clean_query, context_block, chat_history)
-        else:
-            prompt = build_prompt(clean_query, context_block)
+        prompt = self._prepare_rag_prompt(clean_query, chunks, chat_history, conversational)
 
-        # 1. In-process GGUF Inference
         if self.backend == "llama_cpp" and self.llm is not None:
             output = self.llm(
                 prompt,
@@ -581,7 +780,6 @@ class FinSightGenerator:
             )
             raw_answer = output["choices"][0]["text"].strip()
             answer = self._postprocess_llm_answer(raw_answer, chunks, clean_query)
-        # 2. Local Ollama GGUF Inference (finsight-llama3)
         elif self.backend == "ollama" and self.ollama_model:
             try:
                 raw_answer = self._call_ollama(
@@ -592,40 +790,55 @@ class FinSightGenerator:
                 logger.warning(f"Ollama inference failed ({exc}). Falling back to domain synthesis.")
                 answer = self._synthesize_grounded_answer(clean_query, chunks)
         else:
-            # 3. Domain-Grounded Synthesis Engine Fallback
             answer = self._synthesize_grounded_answer(clean_query, chunks)
 
-        elapsed_ms = (time.perf_counter() - t_start) * 1000.0
-        used_citations = re.findall(r"\[SOURCE\s+\d+\]", answer)
-        is_refusal = answer.strip() == REFUSAL_MESSAGE or REFUSAL_MESSAGE in answer
+        return self._finalize_rag_result(answer, chunks, prompt, t_start)
 
-        # Build source metadata for response (empty on refusal)
-        sources = []
-        if not is_refusal:
-            for idx, chunk in enumerate(chunks, 1):
-                sources.append(
-                    {
-                        "index": idx,
-                        "chunk_id": chunk.get("chunk_id", f"chunk_{idx}"),
-                        "ticker": chunk.get("ticker", ""),
-                        "fiscal_year": chunk.get("fiscal_year", 0),
-                        "section": chunk.get("section", ""),
-                        "score": float(chunk.get("score") if chunk.get("score") is not None else 0.0),
-                        "excerpt": chunk.get("text", "")[:200].replace("\n", " ").strip(),
-                        "text": chunk.get("text", ""),
-                    }
-                )
+    def stream_generate(
+        self,
+        question: str,
+        context_chunks: Sequence[Dict[str, Any]],
+        max_tokens: int = 512,
+        temperature: float = 0.1,
+        chat_history: Sequence[Dict[str, str]] = (),
+        conversational: bool = False,
+    ) -> Iterator[Dict[str, Any]]:
+        """Streaming counterpart to generate() yielding live tokens then final attributed result."""
+        t_start = time.perf_counter()
+        clean_query = (question or "").strip()
+        chunks = list(context_chunks)
 
-        return {
-            "answer": answer,
-            "sources": sources,
-            "citations": used_citations,
-            "has_citation": len(used_citations) > 0,
-            "is_refusal": is_refusal,
-            "latency_ms": round(elapsed_ms, 2),
-            "backend": self.backend,
-            "prompt_tokens_est": len(prompt) // 4,
-        }
+        if (
+            not clean_query
+            or (_UNSUPPORTED_COMPANY_PAT.search(clean_query) and not _SUPPORTED_COMPANY_PAT.search(clean_query))
+            or not chunks
+        ):
+            res = self.generate(
+                question, context_chunks, max_tokens, temperature, chat_history, conversational
+            )
+            yield {"type": "final", "result": res}
+            return
+
+        prompt = self._prepare_rag_prompt(clean_query, chunks, chat_history, conversational)
+
+        parts: List[str] = []
+        if self.backend == "ollama" and self.ollama_model:
+            try:
+                for tok in self._stream_ollama(prompt, max_tokens=max_tokens, temperature=temperature):
+                    parts.append(tok)
+                    yield {"type": "token", "text": tok}
+                raw_answer = "".join(parts).strip()
+                answer = self._postprocess_llm_answer(raw_answer, chunks, clean_query)
+                yield {"type": "final", "result": self._finalize_rag_result(answer, chunks, prompt, t_start)}
+                return
+            except Exception as exc:
+                logger.warning(f"Ollama RAG streaming failed ({exc}). Falling back to sync generate.")
+
+        res = self.generate(
+            question, context_chunks, max_tokens, temperature, chat_history, conversational
+        )
+        yield {"type": "token", "text": res["answer"]}
+        yield {"type": "final", "result": res}
 
     # ─── Inference WITHOUT RAG (Comparative Baseline) ────────────────────────
 

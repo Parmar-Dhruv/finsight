@@ -199,11 +199,11 @@ def build_messages_with_history(
             continue
         cleaned_history.append({"role": role, "content": content})
 
-    recent = cleaned_history[-6:]
+    recent = cleaned_history[-10:]
     for idx, turn in enumerate(recent):
         content = turn["content"]
         if turn["role"] == "assistant":
-            limit = 500 if idx >= len(recent) - 2 else 250
+            limit = 800 if idx >= len(recent) - 2 else 350
             if len(content) > limit:
                 content = content[:limit].rstrip() + "…"
         msgs.append({"role": turn["role"], "content": content})

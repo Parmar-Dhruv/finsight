@@ -422,6 +422,9 @@ def _get_fresh_generator():
         "chat_history" not in sig_cls
         or "conversational" not in sig_gen
         or not hasattr(gen, "rewrite_with_context")
+        or not hasattr(gen, "route_interactive")
+        or not hasattr(gen, "stream_generate")
+        or not hasattr(gen, "extract_tickers_and_year")
     ):
         import generation.inference as inf_mod
         import generation.prompt_templates as pt_mod
@@ -1160,6 +1163,106 @@ def _render_chat(store: AuthChatStore, user: Dict[str, Any], session_id: int) ->
     _handle_input(store, user, session_id, messages)
 
 
+_TICKER_DISPLAY = {
+    "AAPL": "Apple",
+    "MSFT": "Microsoft",
+    "AMZN": "Amazon",
+    "GOOGL": "Alphabet Google",
+    "META": "Meta Platforms",
+    "NVDA": "NVIDIA",
+}
+
+
+def _scope_query_for_ticker(search_query: str, target_ticker: str) -> str:
+    """Scope a multi-company query cleanly to one target company for accurate retrieval."""
+    q = search_query
+    for pat, _ in COMPANY_PATTERNS:
+        q = re.sub(pat + r"(?:'s|s')?", "", q, flags=re.IGNORECASE)
+    q = re.sub(r"\b(?:compare|versus|vs\.?|between|and|with)\b", " ", q, flags=re.IGNORECASE)
+    q = re.sub(r"\s+", " ", q).strip(" ,.'?")
+    label = _TICKER_DISPLAY.get(target_ticker, target_ticker)
+    return f"{label} {q}".strip()
+
+
+def _retrieve_balanced(
+    retriever: Any,
+    search_query: str,
+    tickers: List[str],
+    fiscal_year: Optional[int],
+) -> List[Dict[str, Any]]:
+    """Retrieve chunks across single, multi-company, or open-corpus queries."""
+    if len(tickers) > 1:
+        k_each = max(2, 4 // len(tickers))
+        per_ticker: List[List[Dict[str, Any]]] = []
+        for t in tickers:
+            sub_q = _scope_query_for_ticker(search_query, t)
+            t_chunks = retriever.retrieve(
+                query=sub_q,
+                k=k_each,
+                ticker=t,
+                fiscal_year=fiscal_year,
+                hybrid=True,
+                rerank=False,
+            )
+            if not t_chunks and fiscal_year is not None:
+                t_chunks = retriever.retrieve(
+                    query=sub_q,
+                    k=k_each,
+                    ticker=t,
+                    fiscal_year=None,
+                    hybrid=True,
+                    rerank=False,
+                )
+            per_ticker.append(t_chunks)
+
+        # Round-robin interleave so every company sits in top context slots
+        combined: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for idx in range(k_each):
+            for bucket in per_ticker:
+                if idx < len(bucket):
+                    ch = bucket[idx]
+                    cid = ch.get("chunk_id") or id(ch)
+                    if cid not in seen_ids:
+                        seen_ids.add(cid)
+                        combined.append(ch)
+        return combined
+
+    single_ticker = tickers[0] if len(tickers) == 1 else None
+    top_k = 5 if single_ticker else 6
+    chunks = retriever.retrieve(
+        query=search_query,
+        k=top_k,
+        ticker=single_ticker,
+        fiscal_year=fiscal_year,
+        hybrid=True,
+        rerank=False,
+    )
+    if not chunks and fiscal_year is not None:
+        chunks = retriever.retrieve(
+            query=search_query,
+            k=top_k,
+            ticker=single_ticker,
+            fiscal_year=None,
+            hybrid=True,
+            rerank=False,
+        )
+    return chunks
+
+
+def _consume_stream(stream_iter: Any, placeholder: Any) -> Dict[str, Any]:
+    """Stream tokens live into a Streamlit placeholder and return the final result dict."""
+    acc: List[str] = []
+    final_res: Dict[str, Any] = {}
+    for ev in stream_iter:
+        if ev.get("type") == "token":
+            acc.append(ev.get("text", ""))
+            placeholder.markdown("".join(acc) + " ▌")
+        elif ev.get("type") == "final":
+            final_res = ev.get("result", {})
+    return final_res
+
+
 def _handle_input(
     store: AuthChatStore,
     user: Dict[str, Any],
@@ -1168,7 +1271,7 @@ def _handle_input(
 ) -> None:
     """Render chat_input and process any pending or new prompt."""
     pending = st.session_state.pop("pending_prompt", None)
-    typed = st.chat_input("Ask about SEC 10-K filings or general finance concepts…")
+    typed = st.chat_input("Ask about SEC 10-K filings, comparisons, or finance concepts…")
     prompt = pending or typed
     if not prompt or not prompt.strip():
         return
@@ -1187,7 +1290,7 @@ def _handle_input(
     # ── Build recent conversation history for context continuity ──
     chat_history = [
         {"role": m["role"], "content": m["content"]}
-        for m in messages[-8:]
+        for m in messages[-10:]
         if m.get("role") in ("user", "assistant")
         and m.get("content")
         and not m.get("metadata", {}).get("is_refusal")
@@ -1196,7 +1299,7 @@ def _handle_input(
     # ── Generate answer ──
     with st.chat_message("assistant", avatar=_get_logo_icon()):
         generator = _get_fresh_generator()
-        route = generator.classify_query(prompt, chat_history=chat_history)
+        route = generator.route_interactive(prompt, chat_history=chat_history)
 
         if route == "refuse":
             from generation.prompt_templates import REFUSAL_MESSAGE
@@ -1209,17 +1312,18 @@ def _handle_input(
             return
 
         if route in ("greeting", "general_finance"):
-            with st.spinner("Thinking…"):
-                result = generator.generate_general_finance(
-                    prompt, chat_history=chat_history
-                )
-            answer = result["answer"]
+            placeholder = st.empty()
+            result = _consume_stream(
+                generator.stream_general_finance(prompt, chat_history=chat_history),
+                placeholder,
+            )
+            answer = result.get("answer", "")
             is_refusal = bool(result.get("is_refusal"))
             meta = {"is_refusal": is_refusal}
             if is_refusal:
-                st.warning(answer)
+                placeholder.warning(answer)
             else:
-                st.markdown(_badge_html(answer), unsafe_allow_html=True)
+                placeholder.markdown(_badge_html(answer), unsafe_allow_html=True)
             store.add_message(session_id, "assistant", answer, metadata=meta)
             st.rerun()
             return
@@ -1228,53 +1332,41 @@ def _handle_input(
             search_query = generator.rewrite_with_context(
                 prompt, chat_history=chat_history
             )
-            ticker, fiscal_year = _auto_detect(search_query)
+            tickers, fiscal_year = generator.extract_tickers_and_year(search_query)
 
             try:
                 retriever = _get_retriever()
-                chunks = retriever.retrieve(
-                    query=search_query,
-                    k=5,
-                    ticker=ticker,
-                    fiscal_year=fiscal_year,
-                    hybrid=True,
-                    rerank=False,
-                )
-                if not chunks and fiscal_year is not None:
-                    chunks = retriever.retrieve(
-                        query=search_query,
-                        k=5,
-                        ticker=ticker,
-                        fiscal_year=None,
-                        hybrid=True,
-                        rerank=False,
-                    )
+                chunks = _retrieve_balanced(retriever, search_query, tickers, fiscal_year)
             except Exception as exc:
                 err = f"Sorry, I encountered a retrieval error: {exc}"
                 st.error(err)
                 store.add_message(session_id, "assistant", err, metadata={"is_refusal": True})
                 return
 
-            result = generator.generate(
+        placeholder = st.empty()
+        result = _consume_stream(
+            generator.stream_generate(
                 question=search_query,
                 context_chunks=chunks,
                 chat_history=chat_history,
                 conversational=True,
+            ),
+            placeholder,
+        )
+
+        answer = result.get("answer", "")
+        is_refusal = bool(result.get("is_refusal"))
+        meta = {"is_refusal": is_refusal}
+
+        if is_refusal:
+            placeholder.warning(answer)
+            store.add_message(session_id, "assistant", answer, metadata=meta)
+        else:
+            placeholder.markdown(_badge_html(answer), unsafe_allow_html=True)
+            _render_sources(chunks, answer)
+            store.add_message(
+                session_id, "assistant", answer, sources=chunks, metadata=meta
             )
-
-            answer = result["answer"]
-            is_refusal = bool(result.get("is_refusal"))
-            meta = {"is_refusal": is_refusal}
-
-            if is_refusal:
-                st.warning(answer)
-                store.add_message(session_id, "assistant", answer, metadata=meta)
-            else:
-                st.markdown(_badge_html(answer), unsafe_allow_html=True)
-                _render_sources(chunks, answer)
-                store.add_message(
-                    session_id, "assistant", answer, sources=chunks, metadata=meta
-                )
 
     st.rerun()
 
