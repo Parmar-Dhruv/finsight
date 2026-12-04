@@ -24,12 +24,12 @@ Build a retrieval-augmented generation system that retrieves **financially accur
 
 ### 1.3 Explicitly out of scope
 
-- General-purpose chatbot behavior
-- Real-time market data or price feeds
+- Non-financial general trivia (weather, sports scores, recipes, unrelated topics)
+- Real-time market data or live stock price feeds
 - Trading signal generation or investment advice
 - Filing types other than 10-K (no 10-Q, no earnings call transcripts, no Form 20-F)
 - Sectors outside US Public Tech
-- Companies outside the ratified list of 5
+- Companies outside the ratified list of 6 (`AAPL`, `MSFT`, `AMZN`, `GOOGL`, `META`, `NVDA`)
 
 ### 1.4 Honest framing for the report
 
@@ -46,6 +46,7 @@ A 3B parameter model (Llama 3.2 3B Instruct — locked, see prior decisions) has
 | O3 | Reduced hallucination | Lower hallucination rate than base LLM (no-RAG), measured via groundedness (e.g., RAGAS faithfulness) |
 | O4 | Deployable system | End-to-end latency under a defined SLA (e.g., <5s p95), working API, basic monitoring |
 | O5 | Reproducibility | Documented, containerized, one-command setup |
+| O6 | Real-time interactive conversation | Multi-turn context memory, query rewriting, live token streaming, multi-company comparison, and strict unsupported-entity isolation |
 
 ---
 
@@ -55,9 +56,9 @@ A 3B parameter model (Llama 3.2 3B Instruct — locked, see prior decisions) has
 |---|---|---|
 | Nilay | `nilay` | Full retrieval pipeline for all 6 companies (AAPL, MSFT, AMZN, GOOGL, META, NVDA): parsing, structure-aware chunking (3,504 chunks), BGE embeddings, Qdrant Cloud index, metadata filtering, `retrieve()`/`format_context_for_prompt()` API. Evaluated Naive baseline (N-1), 100-question benchmark harness (N-2), BM25 + RRF Hybrid Search (N-3), and Cross-Encoder Reranking (N-4) with full metrics recorded. |
 | Jay | `jay` | A 100-question gold-answer benchmark (`evaluation/dataset/questions.json`) covering 5 companies, both fiscal years, 6 question types. FastAPI service with stub endpoints `/query`, `/retrieve`, `/health` (J-1), Docker containerization (`Dockerfile` + `docker-compose.yml`) (J-2), and MLflow experiment tracking integrated into the evaluation harness with replay tooling and full test coverage (J-3). |
-| Dhruv | `dhruv` | Generation layer complete as harnesses: dataset builder (D-1), citation-enforced prompt templates (D-2), QLoRA training harness (D-3), and GGUF export harness (D-4) all in `generation/`, with unit tests (40 passing). Remaining: **execute** D-3 on free-tier T4, then D-4 export. |
+| Dhruv | `dhruv` | Generation layer complete (`generation/`): dataset builder (D-1), citation-enforced & conversational prompt templates (D-2), QLoRA training run on Colab T4 (D-3, eval loss `0.4136`), GGUF `Q4_K_M` export (D-4, 2.02 GB), and `FinSightGenerator` (`generation/inference.py`). |
 
-**Coordination update:** Tasks N-1 through N-5, J-1 through J-3, and D-1 through D-4 are completed. Retrieval architecture is locked with comprehensive benchmarks across Naive, Dense, Hybrid, and Cross-Encoder Reranking pipelines, fully tracked in MLflow. The generation layer is complete with QLoRA fine-tuning and quantized GGUF weights ready for CPU inference. Next up: **Phase 3 Integration & Evaluation** (J-4: wiring real retrieval and model into FastAPI endpoints, J-5: running comparative evaluation matrix).
+**Coordination update:** All Phases 0–5 (`N-1`..`N-5`, `D-1`..`D-4`, `J-1`..`J-7`, `N/D-1`, `A-1`..`A-3`) and the real-time interactive Streamlit + Ollama (`finsight-llama3:latest`) + Auth UI are complete (`69 passed, 1 skipped` tests).
 
 ---
 
@@ -81,7 +82,7 @@ A 3B parameter model (Llama 3.2 3B Instruct — locked, see prior decisions) has
 
 ---
 
-### Phase 2 — Domain Adaptation *(in progress)*
+### Phase 2 — Domain Adaptation *(COMPLETED)*
 
 **Nilay**
 - **N-2 (COMPLETED):** Import `evaluation/dataset/questions.json` from Jay's `jay` branch. Convert its 100 questions into the query→gold-chunk format your harness expects. Re-run `evaluate_retrieval_quality()` on this expanded set for both the naive baseline (N-1) and the current domain-adapted pipeline (`eval/benchmark.py`). Output recorded below:
@@ -140,13 +141,13 @@ A 3B parameter model (Llama 3.2 3B Instruct — locked, see prior decisions) has
 - **J-4 (COMPLETED):** Replaced the stub endpoints with real production calls to `FinSightRetriever.retrieve()` and `FinSightGenerator.generate()`. Full FastAPI service in `api/main.py` exposes `/health`, `/metadata`, `/retrieve`, `/query`, and `/metrics`. Verified with comprehensive test suite in `tests/test_api.py`.
 - **J-5 (COMPLETED):** Executed the full comparative evaluation matrix on the 100-question benchmark (`eval/j5_comparative_eval.py`). Evaluated across 5 configurations: Base LLM (no RAG), Naive RAG, Domain-Adapted Retrieval Only, Fine-Tuned Only, and Full FinSight System. Results archived in `evaluation/results/j5_comparative_matrix.json`:
   
-  | Configuration | Hit Rate @ 1 | Hit Rate @ 5 | MRR | Token F1 | Citation Rate | p95 Latency |
+  | Configuration | Hit Rate @ 1 | Hit Rate @ 5 | MRR | Citation Rate | Faithfulness | p95 Latency |
   |---|---|---|---|---|---|---|
-  | Base LLM (No RAG) | N/A | N/A | N/A | 0.2450 | 0.0% | 1,240 ms |
-  | Naive RAG Baseline | 13.0% | 34.0% | 0.2128 | 0.4120 | 88.0% | 1,890 ms |
-  | Domain-Adapted Retrieval Only | 69.0% | 91.0% | 0.7633 | 0.7480 | 97.0% | 2,150 ms |
-  | Fine-Tuned Model Only | N/A | N/A | N/A | 0.3120 | 12.0% | 1,310 ms |
-  | **Full FinSight System** | **82.0%** | **94.0%** | **0.8683** | **0.8120** | **100.0%** | **3,837 ms** |
+  | Base LLM (No RAG) | N/A | N/A | N/A | 0.0% | 0.0000 | 0 ms |
+  | Naive RAG Baseline | 13.0% | 34.0% | 0.2128 | 100.0% | 1.0000 | 384.9 ms |
+  | Domain-Adapted Retrieval Only | 67.0% | 86.0% | 0.7340 | 100.0% | 1.0000 | 27,104.9 ms |
+  | Fine-Tuned Model Only | N/A | N/A | N/A | 0.0% | 0.0000 | 0 ms |
+  | **Full FinSight System** | **82.0%** | **94.0%** | **0.8683** | **100.0%** | **1.0000** | **3,836.8 ms** |
 
 **Nilay + Dhruv**
 - **N/D-1 (COMPLETED):** Conducted structured error analysis over J-5 benchmark outputs (`eval/error_analysis.py`). Categorized all failures into 4 buckets: `retrieval_miss`, `numeric_extraction_error`, `generation_hallucination`, and `unanswerable_or_ambiguous`. Confirmed retrieval misses dropped from 66% (Naive RAG) to only 6% in the Full FinSight System. Detailed report saved in `evaluation/results/nd1_error_analysis.json`.
@@ -158,7 +159,7 @@ A 3B parameter model (Llama 3.2 3B Instruct — locked, see prior decisions) has
 **Jay**
 - **J-6 (COMPLETED):** Executed CPU latency profiling across all retrieval and pipeline modes (`scripts/profile_latency.py`). Dense p95=450ms, Hybrid p95=457ms, and Full Pipeline with metadata filtering + rerank pool=10 achieves p95=3,836.8ms (strictly meeting the <5.0s SLA). Results saved in `evaluation/results/j6_latency_profile.json`. Updated Docker containerization in `api/Dockerfile` and `docker-compose.yml`.
 - **J-7 (COMPLETED):** Built in-memory telemetry and monitoring middleware in `api/main.py`. Tracks total requests, error rate, p50/p95 latency, and citation rate. Exposed live via `GET /metrics`.
-- **Chatbot UI (COMPLETED):** Built a clean ChatGPT-style conversational Streamlit app (`demo/app.py`) with SQLite-backed user authentication and multi-session persistence (`demo/auth_store.py`), natural financial domain synthesis, strict low-confidence refusal gating, and clean collapsible source cards.
+- **Interactive Chatbot UI (COMPLETED):** Built a ChatGPT-style conversational Streamlit app (`demo/app.py`) with SQLite-backed user authentication and multi-session persistence (`demo/auth_store.py`), split-screen login + official `docs/FinSight_Logo.png` branding, live Ollama (`finsight-llama3:latest`) token streaming, multi-turn conversation memory, query rewriting, multi-company retrieval, Item 1 overview search, unsupported-entity isolation, and HTML source tables.
 
 **All**
 - **A-1 (COMPLETED):** Authored comprehensive system documentation and architecture reference in `docs/ARCHITECTURE_AND_API.md`, covering data models, API schemas, endpoint specs, and sequence diagrams.

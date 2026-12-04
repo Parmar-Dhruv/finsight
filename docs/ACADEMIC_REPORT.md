@@ -23,15 +23,16 @@ General-purpose Large Language Models (LLMs) and off-the-shelf Retrieval-Augment
 - **Embeddings (`retrieval/embed.py`):** `BAAI/bge-small-en-v1.5` (384-dim L2-normalized) executed via a zero-PyTorch pure-NumPy `FastBertEmbedder`.
 - **Hybrid Retrieval & Reranking (`retrieval/index.py`, `retrieval/hybrid.py`, `retrieval/rerank.py`):** Single-stage metadata-filtered HNSW search in Qdrant (with automatic Cloud → Local Embedded → BM25 fallback), fused with `rank-bm25` via Reciprocal Rank Fusion (RRF), and optionally reranked using `cross-encoder/ms-marco-MiniLM-L-6-v2` (`FastCrossEncoder`).
 
-### 2.2 Citation-Enforced Generation & Fine-Tuning (Generation Layer)
+### 2.2 Citation-Enforced Generation, Fine-Tuning & Conversational Layer
 - **Dataset (`generation/build_finetune_dataset.py`):** Curated from `virattt/financial-qa-10K` with strict de-duplication/de-leaking against the 100-question evaluation benchmark.
-- **Prompt Contract (`generation/prompt_templates.py`):** Enforces `[SOURCE N]` inline citations for every factual claim and a canonical `REFUSAL_MESSAGE` when retrieved evidence is insufficient.
+- **Prompt Contract (`generation/prompt_templates.py`):** Enforces `[SOURCE N]` inline citations for every factual claim, multi-turn history injection (`build_messages_with_history`) with `CONVERSATIONAL_SYSTEM_PROMPT`, and a canonical `REFUSAL_MESSAGE` when retrieved evidence is insufficient.
 - **Fine-Tuning & Quantization (`generation/train_lora.py`, `generation/quantize_gguf.py`):** QLoRA fine-tuning of `Llama-3.2-3B-Instruct` (rank 16, alpha 32, 71 steps; train loss `2.3516 → 0.4042`, val loss `0.4136`), exported to `Q4_K_M` GGUF (`2.02 GB` at `generation/checkpoints/gguf/finsight-llama-3.2-3b-q4_k_m.gguf`).
-- **Inference Fallback (`generation/inference.py`):** When `llama-cpp-python` is unavailable on CPU environments without a C++ compiler, `FinSightGenerator` executes its `domain_synthesis` grounded extraction engine to preserve `[SOURCE N]` citation contracts.
+- **3-Tier Inference & Interactive Routing (`generation/inference.py`):** Prefers local GPU-accelerated **Ollama** (`finsight-llama3:latest`, supporting token streaming via `_stream_ollama`), falling back to in-process `llama-cpp-python` or the deterministic `domain_synthesis` grounded extractor. Includes LLM-assisted intent routing (`route_interactive`), context-aware query rewriting (`rewrite_with_context`), `Item 1` overview expansion (`prepare_rag_search`), and unsupported-entity isolation (`_detect_unsupported_entity`, `_detect_unsupported_entity_llm`, `format_scope_refusal`) so external companies do not inherit prior chat context.
 
-### 2.3 Serving, Experiment Tracking & Monitoring
+### 2.3 Serving, Experiment Tracking, Monitoring & Interactive Web UI
 - **FastAPI (`api/main.py`):** Exposes `/health`, `/metadata`, `/metrics`, `/retrieve`, and `/query` with thread-safe `RequestMonitor` middleware tracking p50/p95 latency, error rate, and citation/refusal rates.
-- **MLflow & Docker (`eval/benchmark.py`, `docker-compose.yml`):** Automated experiment tracking (`FinSight-Retrieval`) and containerized deployment for API + MLflow UI.
+- **Interactive Chatbot UI (`demo/app.py`, `demo/auth_store.py`):** ChatGPT-style dark Streamlit interface with split-screen authentication (`PBKDF2-SHA256` SQLite user & session store), official `docs/FinSight_Logo.png` branding, live token streaming, balanced multi-company retrieval (`_retrieve_balanced`), inline `[SOURCE N]` badges, and Markdown-to-HTML source tables.
+- **MLflow & Docker (`eval/benchmark.py`, `docker-compose.yml`):** Automated experiment tracking (`FinSight-Retrieval` via `sqlite:///mlflow.db`) and containerized deployment for API + MLflow UI.
 
 ---
 
@@ -80,10 +81,10 @@ From `evaluation/results/nd1_error_analysis.json`:
 1. **3B Parameter Reasoning Ceiling:** `Llama-3.2-3B-Instruct` has bounded multi-step financial arithmetic capacity compared to 7B–70B models; complex `numeric_reasoning` and multi-table synthesis remain challenging.
 2. **Narrow Corpus Scope:** Evaluated on **5–6 US Public Tech companies** (`AAPL`, `MSFT`, `AMZN`, `GOOGL`, `META`, `NVDA`) and **10-K filings only** (`FY2023–FY2024`). Cross-sector generalization (banking, energy, healthcare) and `10-Q` / earnings calls are out of scope.
 3. **General-Purpose Embeddings:** `BAAI/bge-small-en-v1.5` is not finance-pretrained; domain adaptation is achieved at the system level (table parsing, metadata filtering, BM25 fusion, cross-encoder reranking).
-4. **Local CPU Runtime Constraint:** On Windows Python 3.14 without `llama-cpp-python`, generation uses the deterministic `domain_synthesis` fallback rather than executing the 2.02 GB GGUF weights.
+4. **Archived Batch Benchmark Runtime:** While the live interactive chatbot and local runtime now execute the 2.02 GB `Q4_K_M` GGUF weights via **Ollama (`finsight-llama3:latest`)**, the archived `J-5` batch matrix (`evaluation/results/j5_comparative_matrix.json`) was recorded earlier on the `domain_synthesis` fallback because `llama-cpp-python` was absent on Windows.
 
 ### Future Work
-- Deploy the `api/Dockerfile` container on Linux with `llama-cpp-python` compiled to benchmark the fine-tuned `finsight-llama-3.2-3b-q4_k_m.gguf` model end-to-end on J-5.
+- Re-run `eval/j5_comparative_eval.py` against the live `finsight-llama3:latest` Ollama runtime to record full LLM `numeric_match` and `token_f1` scores alongside the existing retrieval metrics.
 - Add a lightweight calculator/table-parser tool-use step for `numeric_reasoning` and unit normalization (`$M` ↔ `$B`).
 - Expand corpus coverage to S&P 500 sectors and quarterly `10-Q` filings.
 

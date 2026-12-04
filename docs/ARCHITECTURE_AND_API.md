@@ -29,17 +29,19 @@ FinSight is a domain-adapted Retrieval-Augmented Generation (RAG) system built f
                                        |
                                        v
 +------------------------------------------------------------------------------+
-| 4. CITATION-ENFORCED GENERATION (generation/)                                |
-|    - QLoRA Fine-tuned Llama-3.2-3B-Instruct (GGUF Q4_K_M, 2.02 GB)           |
-|    - Grounded Domain Synthesis fallback when llama-cpp-python is absent      |
-|    - Mandatory [SOURCE N] citations + canonical refusal on missing evidence  |
+| 4. CITATION-ENFORCED GENERATION & CONVERSATIONAL LAYER (generation/)         |
+|    - Primary: Local GPU Ollama (finsight-llama3:latest, Q4_K_M GGUF, 2.02 GB)|
+|    - Fallbacks: in-process llama-cpp-python -> domain_synthesis extractor    |
+|    - Interactive routing (route_interactive), query rewriting, Item 1 lookup |
+|    - Unsupported-entity isolation + mandatory [SOURCE N] citations / refusal |
 +--------------------------------------+---------------------------------------+
                                        |
                                        v
 +------------------------------------------------------------------------------+
-| 5. SERVING, MONITORING & EXPERIMENT TRACKING (api/, demo/, eval/)            |
+| 5. SERVING, MONITORING, AUTH & INTERACTIVE UI (api/, demo/, eval/)           |
 |    - FastAPI (/health, /metadata, /metrics, /retrieve, /query)               |
-|    - Streamlit Q&A & Monitoring Dashboard (demo/app.py)                      |
+|    - ChatGPT-style Streamlit UI (demo/app.py) + SQLite auth (auth_store.py)  |
+|    - Live token streaming, multi-company retrieval, HTML source tables       |
 |    - MLflow experiment tracking + Docker Compose (api + mlflow services)     |
 +------------------------------------------------------------------------------+
 ```
@@ -49,7 +51,8 @@ FinSight is a domain-adapted Retrieval-Augmented Generation (RAG) system built f
 ## 2. Local Setup & Quickstart
 
 ### Prerequisites
-- Python 3.10+ (tested on Python 3.14 on Windows and Python 3.10 in Docker)
+- Python 3.10+ (tested on Python 3.14 on Windows and Python 3.10 in Docker; `faiss-cpu` is optional/commented in `requirements.txt` for Python 3.14+ compatibility)
+- Local [Ollama](https://ollama.com/) serving `finsight-llama3:latest` (`FINSIGHT_OLLAMA_URL`, default `http://127.0.0.1:11434`) for GPU-accelerated streaming generation *(optional — falls back to `llama_cpp` or `domain_synthesis`)*
 - Git
 
 ### Installation
@@ -75,11 +78,11 @@ pip install -r requirements.txt
    ```
    Open interactive Swagger docs at `http://localhost:8000/docs`.
 
-2. **Streamlit Interactive Q&A & Monitoring Dashboard:**
+2. **Streamlit Interactive Financial Chatbot (`demo/app.py` + `demo/auth_store.py`):**
    ```bash
    streamlit run demo/app.py
    ```
-   Open `http://localhost:8501`.
+   Open `http://localhost:8501`. Includes a split-screen login page (seeded demo account `demo@finsight.ai` / `finsight123` + registration in `data/finsight_users.db`), live Ollama token streaming, multi-turn conversation memory, query rewriting, balanced multi-company retrieval, and expandable HTML source tables.
 
 3. **Docker Compose (FastAPI + MLflow):**
    ```bash
@@ -102,7 +105,7 @@ pip install -r requirements.txt
 ## 3. REST API Reference (`api/main.py`)
 
 ### `GET /health`
-Returns service health status and active generator backend (`llama_cpp` or `domain_synthesis`).
+Returns service health status and active generator backend (`"ollama"`, `"llama_cpp"`, or `"domain_synthesis"`).
 
 **Response (`200 OK`):**
 ```json

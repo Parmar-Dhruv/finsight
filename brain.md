@@ -181,6 +181,7 @@ These are fixed. Not up for debate mid-project to avoid scope drift and hardware
 | O3 | Reduced hallucination | Lower hallucination rate than base LLM (no-RAG), via RAGAS faithfulness |
 | O4 | Deployable system | End-to-end latency < 5s p95; working API + monitoring |
 | O5 | Reproducibility | Documented, containerized, one-command setup |
+| O6 | Real-time interactive conversation | Multi-turn context memory, query rewriting, live token streaming, multi-company retrieval, and unsupported-entity isolation |
 
 ---
 
@@ -375,6 +376,7 @@ finsight/
 | 2026-12-02 | **Repository cleanup (`b040cd4`):** Removed `scripts/test_mlflow.py`, redundant `docs/.gitkeep` & `data/processed/.gitkeep`, empty `eval/benchmark/`, duplicate `data/processed/naive_embeddings_cache.npy`, and `__pycache__`/`.pytest_cache` caches; pinned rule to consult and update `brain.md` after every change (`69 passed, 1 skipped`). | Nilay + Antigravity |
 | 2026-12-02 | Removed unused `experiments/` directory (`experiments/.gitkeep`) and its `.gitignore` entry (MLflow uses `sqlite:///mlflow.db` at root). | Nilay + Antigravity |
 | 2026-12-02 | Updated `.github/workflows/ci.yml` unit-test dependencies (`fastapi`, `httpx`, `pydantic`, `rank-bm25`, `qdrant-client`) and merged `nilay` into `main` (`69 passed, 1 skipped`). | Nilay + Antigravity |
+| 2026-12-05 | Updated `docs/ACADEMIC_REPORT.md`, `docs/ARCHITECTURE_AND_API.md`, `docs/finsight-task-breakdown.md`, and `brain.md` to reflect real-time interactive Ollama/streaming architecture, Objective `O6`, and verified `J-5` metrics. | Nilay + Antigravity |
 
 
 
